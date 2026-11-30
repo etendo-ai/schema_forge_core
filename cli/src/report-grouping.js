@@ -350,6 +350,25 @@ export function balanceFields(contract, rows, { periods = false, compare = false
 }
 
 /**
+ * ETP-6083 (QA CP-4): with `listRoots` (the contract's `listReportRoots`) each root is a row, the report's
+ * top level (Balance Sheet: "A - ACTIVO" / "P - PATRIMONIO NETO Y PASIVO"). A root that holds a formula child
+ * (its TOTAL, e.g. "TOTAL ACTIVO (A + B)") IS that total: the plain roll-up would add the TOTAL to the headings
+ * it totals and show the side twice. Same rule as buildBalanceBlock. Takes the resolved roots, sets their
+ * amounts, and returns the ids of the listed roots (none without `listRoots`).
+ */
+function listedRootIds(roots, listRoots, isFormulaNode) {
+  if (!listRoots) return new Set();
+  for (const root of roots) {
+    const total = root.children.find(isFormulaNode);
+    if (total) {
+      Object.assign(root, { raw: total.raw, raw_ref: total.raw_ref, amount: total.amount, amount_ref: total.amount_ref,
+        reset: false, reset_ref: false });
+    }
+  }
+  return new Set(roots.map((r) => r.node_id));
+}
+
+/**
  * Builds the indented account-report tree Profit & Loss AND Balance Sheet render
  * (ETP-4899), mirroring Classic's `AccountTree` engine (`GeneralAccountingReports`) —
  * the SAME Java class drives both reports, differing only in which `C_ACCT_RPT`
@@ -520,21 +539,7 @@ export function buildAccountReportTree(nodeRows, operandRows, options = {}) {
     return node;
   };
   for (const node of byId.values()) resolve(node);
-  // ETP-6083 (QA CP-4): with `listRoots` (the contract's `listReportRoots`) each root is a row, the
-  // report's top level (Balance Sheet: "A - ACTIVO" / "P - PATRIMONIO NETO Y PASIVO"). A root that holds
-  // a formula child (its TOTAL, e.g. "TOTAL ACTIVO (A + B)") IS that total: the plain roll-up would add
-  // the TOTAL to the headings it totals and show the side twice. Same rule as buildBalanceBlock.
-  const rootIds = new Set(listRoots ? roots.map((r) => r.node_id) : []);
-  for (const root of listRoots ? roots : []) {
-    const total = root.children.find(isFormulaNode);
-    if (!total) continue;
-    root.raw = total.raw;
-    root.raw_ref = total.raw_ref;
-    root.amount = total.amount;
-    root.amount_ref = total.amount_ref;
-    root.reset = false;
-    root.reset_ref = false;
-  }
+  const rootIds = listedRootIds(roots, listRoots, isFormulaNode);
 
   const cutoffRank = ELEMENT_LEVEL_RANK[accountLevel] ?? ELEMENT_LEVEL_RANK.S;
   const out = [];
