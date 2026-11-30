@@ -1380,6 +1380,72 @@ describe('Balance Sheet: result split and balance block (ETP-6083)', () => {
     assert.deepEqual(off, { balanced: false, activo: 25849, pnPasivo: 25500, diff: 349 });
   });
 
+  describe('listRoots: the report roots as the top level (QA CP-4, the "Masa" fold)', () => {
+    // The real chart shape (local DB): A -> A.A, A.B, A.TOTAL (formula A.A + A.B); P -> P.A, P.C, P.TOTAL.
+    const nodes = [
+      n('A', null, '0', 'Activo', 'D'),
+      n('A.A', 'A', '0.1', 'Activo', 'D', { own_amt: 0 }),
+      n('A.B', 'A', '0.2', 'Activo', 'D', { own_amt: 25849, own_amt_ref: 20000 }),
+      n('A.TOTAL', 'A', '0.3', 'Activo', 'D'),
+      n('P', null, '1', 'PN', 'C'),
+      n('P.A', 'P', '1.1', 'PN', 'C', { own_amt: -22500, own_amt_ref: -18000 }),
+      n('P.C', 'P', '1.2', 'PN', 'C', { own_amt: -3349, own_amt_ref: -2000 }),
+      n('P.TOTAL', 'P', '1.3', 'PN', 'C'),
+    ];
+    const ops = [
+      { owner_id: 'A.TOTAL', operand_id: 'A.A', sign: 1 }, { owner_id: 'A.TOTAL', operand_id: 'A.B', sign: 1 },
+      { owner_id: 'P.TOTAL', operand_id: 'P.A', sign: 1 }, { owner_id: 'P.TOTAL', operand_id: 'P.C', sign: 1 },
+    ];
+
+    it('lists each root at indent 0, worth its TOTAL (never the TOTAL added to the headings it totals)', () => {
+      const tree = buildAccountReportTree(nodes, ops, { listRoots: true });
+      const t = byId(tree);
+      assert.deepEqual(tree.map((r) => r.node_id), ['A', 'A.A', 'A.B', 'A.TOTAL', 'P', 'P.A', 'P.C', 'P.TOTAL']);
+      assert.equal(t.A.amount, 25849);
+      assert.equal(t.A.amount_ref, 20000);
+      assert.equal(t.P.amount, 25849);
+      assert.equal(t.P.amount_ref, 20000);
+      assert.deepEqual([t.A.indent, t.A.parentId, t.A.isReportRoot, t.A.isGroupStart], [0, null, true, true]);
+      assert.deepEqual([t.P.isReportRoot, t.P.isGroupStart], [true, true]);
+      assert.deepEqual([t['A.B'].indent, t['A.B'].parentId, t['A.B'].isReportRoot], [1, 'A', undefined]);
+      assert.equal(t['A.TOTAL'].parentId, 'A');
+    });
+
+    it('the balance check reads the same totals with the roots listed', () => {
+      const plain = buildBalanceBlock(buildAccountReportTree(nodes, ops, {}));
+      const listed = buildBalanceBlock(buildAccountReportTree(nodes, ops, { listRoots: true }));
+      assert.deepEqual(listed, plain);
+      assert.deepEqual(listed, { balanced: true, activo: 25849, pnPasivo: 25849, diff: 0 });
+    });
+
+    it('without the flag nothing changes: the roots stay containers (Profit & Loss)', () => {
+      const tree = buildAccountReportTree(nodes, ops, {});
+      assert.ok(!tree.some((r) => r.node_id === 'A' || r.node_id === 'P' || 'isReportRoot' in r));
+      assert.equal(byId(tree)['A.B'].parentId, null);
+    });
+
+    it('everything collapsed (an export of "Contraer todo") prints only the two roots', () => {
+      const tree = buildAccountReportTree(nodes, ops, { listRoots: true, expandedNodeIds: [] });
+      assert.deepEqual(tree.map((r) => [r.node_id, r.amount]), [['A', 25849], ['P', 25849]]);
+    });
+
+    it('period tree and render: the roots carry the totals per cell, and the period balance check is unchanged', () => {
+      const periodRows = [
+        { account_id: 'A.B', idx: 0, own_amt: 25849, own_amt_sly: 20000, own_amt_prev: 21000 },
+        { account_id: 'P.A', idx: 0, own_amt: -22500, own_amt_sly: -18000, own_amt_prev: -19000 },
+        { account_id: 'P.C', idx: 0, own_amt: -3349, own_amt_sly: -2000, own_amt_prev: -2000 },
+      ];
+      const pt = buildPeriodAccountTree(nodes, ops, periodRows, { periods: [{ idx: 0 }], listRoots: true });
+      const t = byId(pt);
+      assert.deepEqual([t.A.cells[0].amount, t.A.cells[0].sly.amount, t.A.cells[0].prev.amount], [25849, 20000, 21000]);
+      const f = balanceFields({ balanceCheck: true }, pt, { periods: true });
+      assert.deepEqual(f.balance, { balanced: true, activo: 25849, pnPasivo: 25849, diff: 0 });
+      const rendered = buildRenderAccountTree(nodes, ops, { accountLevel: 'S' }, { listReportRoots: true });
+      assert.deepEqual(rendered.filter((r) => r.isReportRoot).map((r) => [r.node_id, r.amount]), [['A', 25849], ['P', 25849]]);
+      assert.ok(!buildRenderAccountTree(nodes, ops, { accountLevel: 'S' }, {}).some((r) => r.isReportRoot));
+    });
+  });
+
   it('balanceFields: opt-in only; plain ref only with compare; period tree gives sly / prev', () => {
     const tree = buildAccountReportTree(NODES, [], {});
     assert.deepEqual(balanceFields({}, tree), {});
