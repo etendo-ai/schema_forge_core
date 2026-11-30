@@ -190,6 +190,7 @@ export function buildQueryResponse(contract, params, { rows, openingRows, operan
       showOnlyWithValue: params.showOnlyAccountsWithValue === 'true',
       trend: contract.trend === 'result',
       comparedPeriods: comparedPeriodsFor(params.columns || 'total'),
+      listRoots: contract.listReportRoots === true,
     });
     return { kind: 'tree', rows: tree, ...balanceFields(contract, tree, { periods: true }), periods: periodSpec.periods.map(publicPeriod), hiddenCount: periodSpec.hiddenCount };
   }
@@ -197,6 +198,7 @@ export function buildQueryResponse(contract, params, { rows, openingRows, operan
     const tree = buildAccountReportTree(rows, operandRows, {
       accountLevel: 'S',
       showOnlyWithValue: params.showOnlyAccountsWithValue === 'true',
+      listRoots: contract.listReportRoots === true,
     });
     const compare = params.compareTo === 'true';
     return { kind: 'tree', rows: addVariation(tree, { compare, trend: contract.trend === 'result' }), ...balanceFields(contract, tree, { compare }) };
