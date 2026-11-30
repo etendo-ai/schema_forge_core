@@ -408,7 +408,7 @@ export function balanceFields(contract, rows, { periods = false, compare = false
  * output is unaffected by this addition.
  */
 export function buildAccountReportTree(nodeRows, operandRows, options = {}) {
-  const { accountLevel = 'S', showOnlyWithValue = false } = options;
+  const { accountLevel = 'S', showOnlyWithValue = false, listRoots = false } = options;
   // ETP-6080: when given, the set of EXPANDED node ids replaces the level
   // cutoff — a node is listed when its parent is expanded (the report's root
   // container always is). Used by the exports to print what the interactive
@@ -520,6 +520,21 @@ export function buildAccountReportTree(nodeRows, operandRows, options = {}) {
     return node;
   };
   for (const node of byId.values()) resolve(node);
+  // ETP-6083 (QA CP-4): with `listRoots` (the contract's `listReportRoots`) each root is a row, the
+  // report's top level (Balance Sheet: "A - ACTIVO" / "P - PATRIMONIO NETO Y PASIVO"). A root that holds
+  // a formula child (its TOTAL, e.g. "TOTAL ACTIVO (A + B)") IS that total: the plain roll-up would add
+  // the TOTAL to the headings it totals and show the side twice. Same rule as buildBalanceBlock.
+  const rootIds = new Set(listRoots ? roots.map((r) => r.node_id) : []);
+  for (const root of listRoots ? roots : []) {
+    const total = root.children.find(isFormulaNode);
+    if (!total) continue;
+    root.raw = total.raw;
+    root.raw_ref = total.raw_ref;
+    root.amount = total.amount;
+    root.amount_ref = total.amount_ref;
+    root.reset = false;
+    root.reset_ref = false;
+  }
 
   const cutoffRank = ELEMENT_LEVEL_RANK[accountLevel] ?? ELEMENT_LEVEL_RANK.S;
   const out = [];
@@ -553,6 +568,8 @@ export function buildAccountReportTree(nodeRows, operandRows, options = {}) {
         isFormula: isFormulaNode(node),
         group: node.group_name,
         isGroupStart,
+        // A listed report root carries its group's name and total, so a template prints no group band over it.
+        ...(rootIds.has(node.node_id) && { isReportRoot: true }),
         // ETP-6080: the nearest LISTED ancestor (a row hidden by
         // showOnlyWithValue is skipped), so a client can fold the rows; and
         // the branch's effective sign the amounts were computed with.
@@ -576,8 +593,8 @@ export function buildAccountReportTree(nodeRows, operandRows, options = {}) {
       if (!step.descend) return;
       childParentId = step.childParentId;
     }
-    // The report's root node is a container (the accounting report's own node),
-    // never a row — so its children start the visible tree at indent 0.
+    // The report's root node is a container (the accounting report's own node), never a row — so its
+    // children start the visible tree at indent 0. With `listRoots` (ETP-6083) the root is the top row instead.
     const sortedChildren = [...node.children].sort(byPath);
     for (const child of sortedChildren) {
       visit(child, isRoot ? 0 : indent + 1, false, underReset || node.reset,
@@ -586,7 +603,7 @@ export function buildAccountReportTree(nodeRows, operandRows, options = {}) {
   };
   // toSorted (not sort): `roots` is a view into the caller's node list —
   // mutating it in place would silently reorder data the caller still holds.
-  for (const root of roots.toSorted(byPath)) visit(root, 0, true);
+  for (const root of roots.toSorted(byPath)) visit(root, 0, !listRoots);
   // The first row never flips `isGroupStart` (there's no previous row to
   // differ from) — but a report with more than one `c_acct_rpt_group` (Balance
   // Sheet's "Activo"/"Patrimonio Neto y Pasivo") still needs its very first
@@ -735,8 +752,8 @@ function nearestVisibleParents(row, rowById) {
  * shape still gets the range total.
  */
 export function buildPeriodAccountTree(nodeRows, operandRows, periodRows, opts = {}) {
-  const { periods = [], accountLevel = 'S', showOnlyWithValue = false, expandedNodeIds, trend = false, comparedPeriods = Infinity } = opts;
-  const treeOpts = { accountLevel, showOnlyWithValue: false, expandedNodeIds };
+  const { periods = [], accountLevel = 'S', showOnlyWithValue = false, expandedNodeIds, trend = false, comparedPeriods = Infinity, listRoots = false } = opts;
+  const treeOpts = { accountLevel, showOnlyWithValue: false, expandedNodeIds, listRoots };
   const runs = runPeriodTrees(nodeRows, operandRows, periods, amountsByPeriodIdx(periodRows), treeOpts);
   if (!runs.length) return [];
 
@@ -811,6 +828,7 @@ export function buildRenderAccountTree(rows, operandRows, params = {}, contract 
       showOnlyWithValue: params.showOnlyAccountsWithValue === 'true',
       expandedNodeIds: parseExpandedNodeIds(params.expandedNodeIds),
       trend: contract.trend === 'result',
+      listRoots: contract.listReportRoots === true,
     });
     return selectPeriodMode(tree, period.compareMode || 'none');
   }
@@ -818,6 +836,7 @@ export function buildRenderAccountTree(rows, operandRows, params = {}, contract 
     accountLevel: params.accountLevel || 'S',
     showOnlyWithValue: params.showOnlyAccountsWithValue === 'true',
     expandedNodeIds: parseExpandedNodeIds(params.expandedNodeIds),
+    listRoots: contract.listReportRoots === true,
   });
   return addVariation(tree, { compare: params.compareTo === 'true', trend: contract.trend === 'result' });
 }
