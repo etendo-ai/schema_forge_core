@@ -294,3 +294,11 @@ describe('buildReportDescriptor — dynamic layout opt-outs (ETP-6511)', () => {
     assert.ok(!('layout' in buildReportDescriptor(base)));
   });
 });
+
+describe('buildReportDescriptor — non-tree body (ETP-6513)', () => {
+  const base = { reportId: 'r', title: 't', type: 'grouped-listing', outputs: ['pdf'] };
+  it('forwards body only when the contract declares it', () => {
+    assert.equal(buildReportDescriptor({ ...base, body: 'entries' }).body, 'entries');
+    assert.ok(!('body' in buildReportDescriptor(base)));
+  });
+});

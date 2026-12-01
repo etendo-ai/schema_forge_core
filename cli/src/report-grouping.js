@@ -1082,3 +1082,160 @@ function pickVisibleNodes(rows, ids) {
     return { ...r, parentId: parent ? parent.node_id : null, indent, indentClass: `ind-${Math.min(indent, 6)}` };
   });
 }
+
+// ---------------------------------------------------------------------------
+// ETP-6513: the Journal list (entries with their lines). The interactive view
+// imports these same functions and `/render` applies them to the export, so
+// what is on screen and what is printed cannot disagree.
+// ---------------------------------------------------------------------------
+
+/**
+ * The calendar day of a SQL `date`. `pg` turns it into a Date at the server's local midnight and
+ * JSON sends that in UTC, so east of UTC it reads as the day before ("2026-01-04T23:00:00.000Z" for
+ * 5 January in Madrid). Rounding to the nearest UTC day gives the right day for any server offset
+ * under 12 hours. A plain `yyyy-MM-dd` passes through.
+ */
+export function sqlDateDay(raw) {
+  if (!raw) return '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(String(raw))) return String(raw);
+  const time = raw instanceof Date ? raw.getTime() : Date.parse(String(raw));
+  if (Number.isNaN(time)) return String(raw).slice(0, 10);
+  return new Date(time + 12 * 3600 * 1000).toISOString().slice(0, 10);
+}
+
+/** One entry is one (fact_acct_group_id, day): a cost adjustment posted on two dates is two entries, each balanced. */
+export const journalEntryKey = (row) => `${row.fact_acct_group_id}|${sqlDateDay(row.dateacct)}`;
+
+const amountOf = (v) => Number(v) || 0;
+
+/**
+ * Journal rows (one per line, in SQL order) -> entries in first-seen order. Each entry carries its
+ * header fields, its lines, its debit and credit totals and `balanced` (debit = credit).
+ */
+export function toJournalEntries(rows = []) {
+  const byKey = new Map();
+  for (const row of rows) {
+    const key = journalEntryKey(row);
+    let entry = byKey.get(key);
+    if (!entry) {
+      entry = {
+        key, factAcctGroupId: row.fact_acct_group_id, date: sqlDateDay(row.dateacct), entryNo: row.entry_no ?? null,
+        documentType: row.document_type || '', docBaseType: row.docbasetype || null, isReturn: row.isreturn || null,
+        documentNo: row.documentno || '', family: row.entry_family || 'other', bpName: '',
+        description: row.entry_description || '', lines: [], debit: 0, credit: 0,
+      };
+      byKey.set(key, entry);
+    }
+    entry.lines.push(row);
+    entry.debit += amountOf(row.amtacctdr);
+    entry.credit += amountOf(row.amtacctcr);
+    if (!entry.bpName && row.bpname) entry.bpName = row.bpname;
+  }
+  return [...byKey.values()].map((e) => {
+    const debit = cleanAmount(e.debit);
+    const credit = cleanAmount(e.credit);
+    return { ...e, debit, credit, balanced: Math.abs(debit - credit) < BALANCE_TOLERANCE };
+  });
+}
+
+/** The ways the Journal list can be grouped (`''` = not grouped). */
+export const JOURNAL_GROUPINGS = ['', 'day', 'month', 'family'];
+
+const groupKeyOf = { day: (e) => e.date, month: (e) => e.date.slice(0, 7), family: (e) => e.family };
+
+/**
+ * Entries -> `[{ key, entries, debit, credit }]`, one group per day / month / family in order of
+ * first appearance (so a date-sorted list gives date-ordered groups). Not grouped = one group, key ''.
+ */
+export function groupJournalEntries(entries, by = '') {
+  const keyOf = groupKeyOf[by] || (() => '');
+  const groups = new Map();
+  for (const entry of entries) {
+    const key = keyOf(entry);
+    if (!groups.has(key)) groups.set(key, { key, entries: [], debit: 0, credit: 0 });
+    const group = groups.get(key);
+    group.entries.push(entry);
+    group.debit += entry.debit;
+    group.credit += entry.credit;
+  }
+  return [...groups.values()].map((g) => ({ ...g, debit: cleanAmount(g.debit), credit: cleanAmount(g.credit) }));
+}
+
+/** The label of a group: the family's contract option label, a long month name or a numeric day. */
+export function journalGroupLabel(by, key, contract = {}, locale = 'en_US') {
+  if (by === 'family') {
+    const option = (contract.parameters || []).find((p) => p.name === 'entryFamily')?.options?.find((o) => o.value === key);
+    return option ? pickLabel(option.label, locale, key) : key;
+  }
+  const lang = String(locale).replace('_', '-');
+  // UTC on both sides: a yyyy-MM(-dd) key never shifts a day whatever the host's timezone.
+  if (by === 'month' && /^\d{4}-\d{2}$/.test(key)) {
+    return new Intl.DateTimeFormat(lang, { month: 'long', year: 'numeric', timeZone: 'UTC' }).format(new Date(`${key}-01T00:00:00Z`));
+  }
+  if (by === 'day' && /^\d{4}-\d{2}-\d{2}$/.test(key)) {
+    return new Intl.DateTimeFormat(lang, { day: '2-digit', month: '2-digit', year: 'numeric', timeZone: 'UTC' }).format(new Date(`${key}T00:00:00Z`));
+  }
+  return key;
+}
+
+/**
+ * The entries whose number, document number, contact, description, document type or total contain
+ * `text`. An amount matches written plain (`1234.5`, `1234,50`) or as `formatAmount` prints it.
+ */
+export function searchJournalEntries(entries, text, formatAmount = null) {
+  const needle = String(text || '').trim().toLowerCase();
+  if (!needle) return entries;
+  const amountTexts = (n) => {
+    const fixed = n.toFixed(2);
+    return [String(n), fixed, fixed.replace('.', ','), ...(formatAmount ? [formatAmount(n)] : [])];
+  };
+  return entries.filter((e) => [e.entryNo, e.documentNo, e.bpName, e.description, e.documentType, ...amountTexts(e.debit)]
+    .some((v) => v != null && String(v).toLowerCase().includes(needle)));
+}
+
+/** The sort keys of the Journal list. `entry` sorts by number, ties (two fiscal years) by date. */
+export const JOURNAL_SORTS = ['date', 'entry'];
+
+/** A stable sort of the entries by `date` (then number) or `entry` (then date); `desc` reverses it. */
+export function sortJournalEntries(entries, by = 'date', dir = 'asc') {
+  const num = (e) => (e.entryNo == null ? Number.MAX_SAFE_INTEGER : Number(e.entryNo));
+  const byDate = (a, b) => a.date.localeCompare(b.date);
+  const byNo = (a, b) => num(a) - num(b);
+  const [first, second] = by === 'entry' ? [byNo, byDate] : [byDate, byNo];
+  const sign = dir === 'desc' ? -1 : 1;
+  return entries.map((e, i) => [e, i])
+    .sort(([a, ia], [b, ib]) => sign * (first(a, b) || second(a, b)) || ia - ib)
+    .map(([e]) => e);
+}
+
+/** `expandedEntries` for "every entry open" / "every entry closed"; anything else is a comma-joined key list. */
+export const JOURNAL_EXPAND_ALL = 'all';
+export const JOURNAL_EXPAND_NONE = 'none';
+
+const keyList = (value) => String(value).split(',').map((k) => k.trim()).filter(Boolean);
+
+/**
+ * What a Journal RENDER prints, from the interactive view's params; null when the view did not send
+ * `expandedEntries` (the old viewer), so its export renders exactly as before.
+ * - `entryKeys`: comma-joined keys of the entries shown (sent only when a search narrows the list).
+ * - `expandedEntries`: `all` | `none` | comma-joined keys of the open entries.
+ * - `entrySort`: `date` | `entry`, optionally `:desc`. `entryGroupBy`: `day` | `month` | `family`.
+ * Returns `{ by, groups: [{ key, label, entries: [{ ...entry, expanded }], debit, credit }], totals }`.
+ */
+export function buildRenderJournal(rows, params = {}, contract = {}, locale = 'en_US') {
+  if (params.expandedEntries === undefined || params.expandedEntries === null || params.expandedEntries === '') return null;
+  const [sortBy, sortDir] = String(params.entrySort || 'date').split(':');
+  let entries = sortJournalEntries(toJournalEntries(rows), JOURNAL_SORTS.includes(sortBy) ? sortBy : 'date', sortDir);
+  if (params.entryKeys) {
+    const shown = new Set(keyList(params.entryKeys));
+    entries = entries.filter((e) => shown.has(e.key));
+  }
+  const expanded = params.expandedEntries;
+  const open = expanded === JOURNAL_EXPAND_ALL ? null : new Set(expanded === JOURNAL_EXPAND_NONE ? [] : keyList(expanded));
+  const marked = entries.map((e) => ({ ...e, expanded: open === null || open.has(e.key) }));
+  const by = JOURNAL_GROUPINGS.includes(params.entryGroupBy) ? params.entryGroupBy : '';
+  const groups = groupJournalEntries(marked, by).map((g) => ({ ...g, label: by ? journalGroupLabel(by, g.key, contract, locale) : '' }));
+  const debit = cleanAmount(marked.reduce((s, e) => s + e.debit, 0));
+  const credit = cleanAmount(marked.reduce((s, e) => s + e.credit, 0));
+  return { by, groups, totals: { debit, credit, entries: marked.length, unbalanced: marked.filter((e) => !e.balanced).length } };
+}

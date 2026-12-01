@@ -24,7 +24,7 @@ import {
  */
 const UI_KEYS = [
   'records', 'total', 'totals', 'filters', 'generatedBy', 'generatedOn',
-  'printedOn', 'page', 'initialBalance', 'subtotal', 'yes', 'no',
+  'printedOn', 'page', 'initialBalance', 'subtotal', 'unbalanced', 'yes', 'no',
 ];
 
 describe('REPORT_UI_STRINGS', () => {
