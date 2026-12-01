@@ -7,6 +7,8 @@ export const TONE_STYLES = {
   info:        { background: '#F0FAFF', color: '#0075AD' },
   // ETP-5591: orange, the Tag palette's `orange` — needs action, but is not an error.
   caution:     { background: '#FFE8E1', color: '#B82E00' },
+  // ETP-6516: Figma Badge "Blue" (color/text/accent/blue on color/background/accent/blue).
+  blue:        { background: '#EBEFFF', color: '#2B48BC' },
 };
 
 export const BASE_STYLE = {
