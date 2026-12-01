@@ -1231,7 +1231,8 @@ export function buildRenderJournal(rows, params = {}, contract = {}, locale = 'e
     entries = entries.filter((e) => shown.has(e.key));
   }
   const expanded = params.expandedEntries;
-  const open = expanded === JOURNAL_EXPAND_ALL ? null : new Set(expanded === JOURNAL_EXPAND_NONE ? [] : keyList(expanded));
+  // `none` needs no case of its own: no entry key equals it (keys are `group|day`), so nothing is open.
+  const open = expanded === JOURNAL_EXPAND_ALL ? null : new Set(keyList(expanded));
   const marked = entries.map((e) => ({ ...e, expanded: open === null || open.has(e.key) }));
   const by = JOURNAL_GROUPINGS.includes(params.entryGroupBy) ? params.entryGroupBy : '';
   const groups = groupJournalEntries(marked, by).map((g) => ({ ...g, label: by ? journalGroupLabel(by, g.key, contract, locale) : '' }));
