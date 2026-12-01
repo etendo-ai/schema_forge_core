@@ -148,3 +148,17 @@ export function buildContractLabels(contract, locale) {
   }
   return labels;
 }
+
+/**
+ * ETP-6513: the label of a document type, as the reports print it: the return variant of a shipment / receipt
+ * first (no ad_ref_list code for it), then the per-docbasetype relabel, else the dictionary's translated name.
+ * The Journal's interactive view uses it so the screen says what the export prints (`translateDocType`).
+ */
+export function docTypeLabel(docbasetype, isreturn, translatedName, locale) {
+  if (isreturn === 'Y' && (docbasetype === 'MMR' || docbasetype === 'MMS')) {
+    const dict = RETURN_LABELS[locale] || RETURN_LABELS.en_US;
+    return dict[`${docbasetype}_RETURN`] || translatedName;
+  }
+  const overrides = DOC_TYPE_LABEL_OVERRIDES[locale] || DOC_TYPE_LABEL_OVERRIDES.en_US;
+  return overrides[docbasetype] || translatedName;
+}
