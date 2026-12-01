@@ -638,7 +638,7 @@ describe('server.js — Journal entries render wiring (ETP-6513)', () => {
   });
 
   it('adds chartMeta only when the journal is non-null, so other reports and the old viewer render as before', () => {
-    assert.match(SERVER_SRC, /\.\.\.\(journal \? \{ chartMeta: \{ journal \} \} : \{\}\)/);
+    assert.match(SERVER_SRC, /\.\.\.\(journal \? \{ chartMeta: \{ \.\.\.grouped\.chartMeta, journal \} \} : \{\}\)/);
   });
 
   it('runs after the chart-tree early return and the PyG tree', () => {

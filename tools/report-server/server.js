@@ -370,7 +370,7 @@ function resolveReportData(result, params, locale) {
   // ETP-6513: the Journal list as the interactive view shows it (order, search, expansion, grouping),
   // in `meta.journal`. Null without `expandedEntries` (the old viewer): the export renders as before.
   const journal = contract.body === 'entries' && Array.isArray(rows) ? buildRenderJournal(rows, params, contract, locale) : null;
-  return { ...grouped, openingRows, ...(journal ? { chartMeta: { journal } } : {}) };
+  return { ...grouped, openingRows, ...(journal ? { chartMeta: { ...grouped.chartMeta, journal } } : {}) };
 }
 
 /**
