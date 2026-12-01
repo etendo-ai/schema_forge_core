@@ -60,6 +60,8 @@ export function buildReportDescriptor(contract) {
     // ETP-6084: chart-tree reports; forwarded only when declared so other descriptors stay as they were.
     ...(contract.tree !== undefined ? { tree: contract.tree } : {}),
     ...(contract.amountColumns !== undefined ? { amountColumns: contract.amountColumns } : {}),
+    // ETP-6511: the dynamic view's template opt-outs (filters panel, chips, exports, auto-collapse, drill).
+    ...(contract.layout !== undefined ? { layout: contract.layout } : {}),
   };
 }
 
