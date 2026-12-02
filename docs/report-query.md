@@ -12,6 +12,7 @@ Body: `{ params, locale, limit? }`. `params` are the contract's parameters, the 
 | Account tree with `periods` (needs `sql.periodQuery`, ETP-6239) | `{ kind: 'tree', rows, periods, hiddenCount }`, rows with `cells[]`, `visible`, `parentIds` (see *Columns by period*) |
 | Split (`splitBy` + `splitNodeId` + `splitSign`, needs `sql.splitQuery`) | `{ kind: 'split', rows }` |
 | Split with `periods` (needs `sql.splitPeriodQuery`, ETP-6239) | `{ kind: 'split', rows, periods, hiddenCount }`, rows with `cells[]` |
+| Grouped listing (`tree: 'groups'` + `sql.query`, ETP-6417: Stock) | `{ kind: 'tree', shape: 'groups', groupBy, thenBy, compare, rows, totals, kpis }` (see *Grouped listing*) |
 | Listing (General Ledger, Journal Entries) | `{ kind: 'rows', rows, openingRows }` |
 
 Errors are `{ error, code }`:
@@ -27,6 +28,7 @@ Errors are `{ error, code }`:
 | 404 | `REPORT_NOT_FOUND` | unknown report id |
 | 400 | `QUERY_NOT_SUPPORTED`, `INVALID_LIMIT`, `SPLIT_NOT_SUPPORTED` | bad request for this report |
 | 400 | `INVALID_PERIODS`, `PERIOD_RANGE_TOO_LONG` | a bad `periods` value (ETP-6239); `/render` answers the same `{ error, code }` |
+| 400 | `INVALID_DATE`, `FUTURE_DATE` | a declared `type: 'date'` parameter is not a real `yyyy-MM-dd` day, or a `noFuture: true` one is after tomorrow (ETP-6417); `/render` answers the same `{ error, code }` |
 | 504 | `REPORT_TIMEOUT` | the query ran past the statement timeout (ETP-6146); the UI shows a translated message |
 | 499 | `REPORT_CANCELLED` | the client disconnected; the SQL was cancelled (nobody reads this answer) |
 | 500 | `QUERY_FAILED` | logged server-side; the SQL and the DB message never reach the client |
@@ -178,3 +180,36 @@ Functional reference for the first consumer, with the client side (Columnas, the
 Tenant waiters leave the queue on abort or after `REPORT_TENANT_WAIT_TIMEOUT_MS`; either path removes the waiter without consuming a slot, preserving FIFO handoff for remaining requests. This bounds queue residence time even when a browser stays connected. It does not impose a maximum queue length for a burst of simultaneous requests.
 
 The session lookup and the report-access check of `/query` run in parallel; a session failure still wins over an access one.
+
+## Grouped listing: `tree: 'groups'` (ETP-6417)
+
+A contract that declares `tree: 'groups'` and has `sql.query` (`isGroupsTree`) is answered as a grouped listing, the first consumer being the Stock report. `buildQueryResponse` hands the `sql.query` rows to `buildGroupsQueryAnswer` (`cli/src/report-groups.js`), which groups them on the server; no other shape reads these rows. Why it is not the chart tree: those builders are accounting-shaped (fixed opening/debit/credit/closing, a debit-credit balance check, signs) and the user chooses the grouping on screen, so one leaf query plus one builder beats a SQL per grouping.
+
+**Input.** One leaf row per (warehouse, product): `warehouse_id, warehouse_name, category_id, category_name, product_id, product_value, product_name, uom, qty, unit_cost, value`, with `qty_ref, unit_cost_ref, value_ref` when comparing, and optionally `in_report` (a zero-stock leaf the request leaves out: counted only by the KPIs) and `currency`.
+
+**Request.** `groupBy`, `thenBy` (`warehouse` | `category` | `product` | `none`; unknown values are whitelisted away, a repeated dimension or `none` drops a level, an empty first level falls back to the contract's `groupBy` default), `sortBy` (`name` | `qty` | `value`) and `sortDir`, applied among siblings, and `compareDate` (its presence turns `compare` on). `groupsOptions` is the one definition for `/query` and `/render`, so a printed tree is the screen's.
+
+**Answer.** `rows` is the flat tree in display order (`node_id`, `parentId`, `indent`, `type: 'group' | 'item'`, `childCount`, `qty`, `value`, the `_ref` and variation fields, `soldOut`); unit cost is only on items. `totals` has the sums and `itemCount`; `kpis` has `stockValue`, `units`, their `_Ref`, `productCount`, `productsWithStock` (quantity different from zero), `productsWithoutStock` (exactly zero), `productsWithStockRef`, `soldOutCount` (compared > 0 and current exactly 0) and `currency`. Grouped by category alone the leaves of a product across warehouses merge into one item. Rules, KPI definitions and an example answer are in `docs/dynamic-reports.md` in `etendo_schema_forge`.
+
+**No row cap.** `runReportSql` skips `limit` for a groups contract (and `/render` skips `applyLimitToSql`): a cap would drop leaves and make the totals lie, exactly as for the chart tree. The statement timeout is the only bound.
+
+### Date validation: `invalidDateParam`
+
+`invalidDateParam(contract, params)` runs on `/query` and, through `checkRenderOrgAccess`, on `/render`, **before any SQL**. It is contract-driven: every declared `type: 'date'` parameter that the request fills must be a real `yyyy-MM-dd` calendar day (`2026-02-30` is not one), else `400 INVALID_DATE` instead of the SQL failing as a 500 `QUERY_FAILED`. A parameter declared `noFuture: true` must also not be after tomorrow on the server's clock (the day of slack keeps a client ahead of the server from being refused for its own "today"), else `400 FUTURE_DATE`. Empty or absent values are left to the contract's `required` / default rules; valid input is never touched.
+
+### `accessReportId`: a drill contract is governed as another report
+
+`assertReportAccess` runs against `reportAccessId(artifactsDir, reportId)`: the contract's `accessReportId` when it declares one (a string of the report-id shape), else the requested id; a missing or unreadable contract also falls back to the requested id (never an error, a bad contract is answered later). `/query` and `/render` both use it. The Stock drills `inventory-stock-movements` and `inventory-stock-document` declare `accessReportId: "inventory-stock-report"`, so a role that cannot open Stock cannot read its movements. Declare it on every new drill contract: an undeclared one is "outside `governed`" and passes. Deploy order matters: with an older core the key is ignored.
+
+### Render side of the groups tree
+
+`isGroupsTreeRender(contract, params)` is true only when the view sends `expandedNodeIds` or `visibleNodeIds`; then `/render` reads the contract's SQL even for a `source: 'neo'` contract (the classic viewer and every other request keep the NEO path, and `checkRenderOrgAccess` only reads `__ORGID__` for the groups render). `buildRenderGroupsTree(rows, params, contract, locale)` returns the rows on screen (`visibleNodeIds` wins, else the groups open in `expandedNodeIds`, else the whole tree) and puts the whole answer in `meta` (`groupsTotals`, `groupsKpis`, `groupsCompare`, `groupsMeasure`, `groupsGroupBy` / `groupsThenBy`, `groupsHeaders` with the dates in the comparison column headers, `groupsCurrencySymbol`, `groupsItems`). The template set is `groupsTemplateFile(format)`: `template-groups.hbs` (HTML/PDF), `template-groups-excel.hbs`, `template-groups-csv.hbs`, which live in the report's artifact directory.
+
+Two row decorators feed the templates so they only choose wording:
+
+- **`renderFlatFields(rows)`** adds the Excel/CSV columns the way the Profit & Loss export does: `group` (the top-level group the row sits in), `printCode` (product reference) and `printName` (an item under no warehouse group reads "Producto · Almacén").
+- **`renderVariation(node)`** says what the print shows for a change, as the screen does: `qtyVarKind` / `valueVarKind` (`none` | `zero` | `up` | `down`, the amount is "—" with no change). The % is not classified: the templates print `qtyVariationPct` / `valueVariationPct` as they are, the way the Profit & Loss export does (`formatCurrency` in the PDF, `round2` in Excel and CSV, empty without a base).
+
+### Template helpers: every helper must exist in core
+
+The report server (`tools/report-server/server.js`) registers helpers from **core's** `cli/src/report-html-helpers.js`, not from the functional repo's copy under `templates/reports/helpers/`. A template that calls a helper core does not define renders as an error in production while passing in a local render that uses the functional copy. Rule: **every helper a template uses must exist in core's `cli/src/report-html-helpers.js`** (`createReportHelpers`, and its string twin `JSREPORT_HELPER_SOURCES` / `buildJsreportHelpersString` for the jsreport path). Guards: `cli/test/report-stock-templates.test.js` (core: renders the three groups templates with core's helpers) and, in the functional repo, `tools/app-shell/test/report-stock-templates-core-helpers.test.js` (the helpers the Stock templates use are all defined by the published core).

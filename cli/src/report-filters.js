@@ -22,6 +22,55 @@
 import { pickLabel, pickUiStrings } from './report-i18n.js';
 
 /**
+ * The value a filter shows before any formatting: a select option / dimension / toggle resolved to its human label, else the
+ * display name a search selector sent (it sends UUIDs as values), else the raw value.
+ */
+function resolveDisplayValue({ k, v, paramDef, params, contract, locale }) {
+  // Use display name if available (for search selectors that send UUIDs)
+  const shown = params[`_display_${k}`] || v;
+
+  if (k === 'groupBy') {
+    // groupBy stores the dimension's own key ('bpartner', 'product') — resolve
+    // it to that dimension parameter's human label.
+    const dimParam = (contract.parameters || []).find((p) => p.groupByValue === v);
+    // `noneLabel` (ETP-6417): the report's "no grouping" choice has no dimension to name it ("Sin agrupar", not "none").
+    const noneLabel = v === 'none' ? paramDef?.noneLabel : undefined;
+    return pickLabel(dimParam?.label ?? noneLabel, locale, v);
+  }
+  if (paramDef?.options) {
+    // Any select with a literal `options` list stores the raw option value
+    // ('S', 'acct', 'B'…). Resolve it to the human label so the filter reads
+    // "Account Level: Subcuenta", not "Account Level: S".
+    const opt = paramDef.options.find((o) => String(o.value) === String(v));
+    return opt ? pickLabel(opt.label, locale, v) : shown;
+  }
+  if (paramDef?.type === 'toggle') {
+    // A `false` toggle never reaches here (filtered out above, since it's the
+    // "off" default and clutters nothing); an "on" toggle otherwise showed the
+    // raw JS/string value ("true") verbatim in the filter grid.
+    const ui = pickUiStrings(locale);
+    return (v === true || v === 'true') ? ui.yes : ui.no;
+  }
+  return shown;
+}
+
+/** A multi-value display ("a | b") reads "a, b". */
+function joinPipeSeparated(value) {
+  if (typeof value === 'string' && value.includes(' | ')) return value.split(' | ').filter(Boolean).join(', ');
+  return value;
+}
+
+/**
+ * Format date values from ISO (YYYY-MM-DD) to DD/MM/YYYY (MM/DD/YYYY in en_US for a contract that declares `localeDates`,
+ * so every date the report prints, headers included, is in the one order of the language: ETP-6417).
+ */
+function isoDateText(value, paramDef, contract, locale) {
+  if (paramDef?.type !== 'date' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
+  const [y, m, d] = value.split('-');
+  return contract.localeDates && locale === 'en_US' ? `${m}/${d}/${y}` : `${d}/${m}/${y}`;
+}
+
+/**
  * Builds the ordered list of active filters for a render, in contract
  * parameter declaration order, skipping anything empty/undefined and any
  * `_display_*` shadow key.
@@ -63,7 +112,9 @@ export function filterAndTransformParams(params, contract, locale = 'en_US') {
       // since `!undefined?.hidden` is `true` — an unrecognized param
       // defaulted to "shown" instead of "not applicable here".
       const paramDef = contract.parameters?.find((p) => p.name === k);
-      if (!((paramDef && !paramDef.hidden) || k === 'orgId')) return false;
+      // `showInSummary` (ETP-6417): a hidden control that is still part of what the report says about itself (the Stock report's
+      // comparison date, driven by the compare select, never a field of its own) prints like a filter.
+      if (!((paramDef && (!paramDef.hidden || paramDef.showInSummary)) || k === 'orgId')) return false;
       // A section flagged `excludeFromSummary` (ETP-5128, report-journal-entries'
       // own "Options" toggles — regular/closing/opening/divide-up/description) is
       // operational rendering config, not a real business filter the user chose
@@ -80,38 +131,7 @@ export function filterAndTransformParams(params, contract, locale = 'en_US') {
     })
     .map(([k, v]) => {
       const paramDef = contract.parameters?.find((p) => p.name === k);
-      // Use display name if available (for search selectors that send UUIDs)
-      let displayValue = params[`_display_${k}`] || v;
-
-      if (k === 'groupBy') {
-        // groupBy stores the dimension's own key ('bpartner', 'product') — resolve
-        // it to that dimension parameter's human label.
-        const dimParam = (contract.parameters || []).find((p) => p.groupByValue === v);
-        displayValue = pickLabel(dimParam?.label, locale, v);
-      } else if (paramDef?.options) {
-        // Any select with a literal `options` list stores the raw option value
-        // ('S', 'acct', 'B'…). Resolve it to the human label so the filter reads
-        // "Account Level: Subcuenta", not "Account Level: S".
-        const opt = paramDef.options.find((o) => String(o.value) === String(v));
-        if (opt) displayValue = pickLabel(opt.label, locale, v);
-      } else if (paramDef?.type === 'toggle') {
-        // A `false` toggle never reaches here (filtered out above, since it's the
-        // "off" default and clutters nothing); an "on" toggle otherwise showed the
-        // raw JS/string value ("true") verbatim in the filter grid.
-        const ui = pickUiStrings(locale);
-        displayValue = (v === true || v === 'true') ? ui.yes : ui.no;
-      }
-
-      if (typeof displayValue === 'string' && displayValue.includes(' | ')) {
-        displayValue = displayValue.split(' | ').filter(Boolean).join(', ');
-      }
-
-      // Format date values from ISO (YYYY-MM-DD) to DD/MM/YYYY
-      if (paramDef?.type === 'date' && /^\d{4}-\d{2}-\d{2}$/.test(displayValue)) {
-        const [y, m, d] = displayValue.split('-');
-        displayValue = `${d}/${m}/${y}`;
-      }
-
-      return { label: pickLabel(paramDef?.label, locale, k), value: displayValue };
+      const displayValue = isoDateText(joinPipeSeparated(resolveDisplayValue({ k, v, paramDef, params, contract, locale })), paramDef, contract, locale);
+      return { label: pickLabel(paramDef?.summaryLabel ?? paramDef?.label, locale, k), value: displayValue };
     });
 }

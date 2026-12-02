@@ -17,6 +17,7 @@ import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { applyPlaceholders } from './report-sql.js';
 import { buildAccountReportTree, buildChartAccountTree, parseExpandedNodeIds, buildPeriodAccountTree, buildPeriodCell, addVariation, accountSignMultiplier, cleanAmount, resultSplit, resultFields, balanceFields, hasResult } from './report-grouping.js';
+import { buildGroupsQueryAnswer } from './report-groups.js';
 import { assertNoPeriodsToken, buildPeriodValues, comparedPeriodsFor, substitutePeriods, hasPeriods, hullParams, SCREEN_MAX_BUCKETS } from './report-periods.js';
 import { withReportClient, acquireTenantSlot, isStatementTimeout, ReportTimeoutError, ReportCancelledError } from './report-db.js';
 import { resolveReportSession, reportAuthErrorBody, assertReportOrgAccess, assertReportAccess, accessCheckSession } from './report-auth.js';
@@ -26,6 +27,17 @@ const REPORT_ID_SHAPE = /^[\w-]+$/;
 export const isChartTree = (contract) => contract?.tree === 'chart';
 /** /render only takes the chart tree path when the interactive view sends its expanded nodes; any other request keeps the `sql.query` path unchanged. */
 export const isChartTreeRender = (contract, params) => isChartTree(contract)
+  && (parseExpandedNodeIds(params?.expandedNodeIds) !== undefined || parseExpandedNodeIds(params?.visibleNodeIds) !== undefined);
+/**
+ * A contract that declares `tree: 'groups'` (ETP-6417, the Stock report) is answered from `sql.query` as a
+ * grouped listing: one row per leaf, grouped on the server by the request's `groupBy` / `thenBy` (`report-groups.js`).
+ */
+export const isGroupsTree = (contract) => contract?.tree === 'groups' && Boolean(contract.sql?.query);
+/**
+ * /render only takes the groups path (the SQL, even for a `source: 'neo'` contract) when the interactive view
+ * sends its expanded or visible nodes; any other request, the old viewer's included, keeps the NEO path unchanged.
+ */
+export const isGroupsTreeRender = (contract, params) => isGroupsTree(contract)
   && (parseExpandedNodeIds(params?.expandedNodeIds) !== undefined || parseExpandedNodeIds(params?.visibleNodeIds) !== undefined);
 const SPLIT_DIMENSIONS = new Set(['org', 'bpartner', 'product']);
 
@@ -94,7 +106,8 @@ export async function runReportSql(pool, contract, { clientId, params = {}, loca
   let main = chartTree
     ? applyPlaceholders(contract.sql.treeQuery, { clientId, params: periodSpec ? hullParams(params, periodSpec) : params, contract, locale })
     : mainSql ?? apply(contract.sql.query);
-  if (!chartTree && limit !== undefined && limit !== null) {
+  // A row cap would drop leaves of a grouped tree (like chart nodes): the statement timeout is its only bound.
+  if (!chartTree && !isGroupsTree(contract) && limit !== undefined && limit !== null) {
     if (!isValidLimit(limit)) throw new TypeError(`runReportSql: invalid limit ${JSON.stringify(limit)}`);
     main = `${main.replace(/;\s*$/, '')} LIMIT ${limit}`;
   }
@@ -182,6 +195,7 @@ export function buildQueryResponse(contract, params, { rows, openingRows, operan
     });
     return { kind: 'tree', ...tree, ...(periodSpec ? { periods: periods.map(publicPeriod), hiddenCount: periodSpec.hiddenCount } : {}) };
   }
+  if (isGroupsTree(contract)) return buildGroupsQueryAnswer(rows, params, contract);
   if (periodSpec && contract.sql.operandsQuery !== undefined) {
     // ETP-6239: one column per period. `cells[]` and the per-mode `visible` / `parentIds` come back in EVERY mode (Total too).
     const tree = buildPeriodAccountTree(rows, operandRows, periodRows, {
@@ -206,6 +220,23 @@ export function buildQueryResponse(contract, params, { rows, openingRows, operan
   return { kind: 'rows', rows, openingRows };
 }
 
+/**
+ * The report id the access check runs against (ETP-6417): a contract may declare `accessReportId` to be
+ * governed as another report (the Stock movements drill is opened with the Stock report's access, so no role
+ * reads movements it cannot read as stock). Without it, or when the contract cannot be read, it is the
+ * requested id. Never an error: a bad contract is answered later, after the session and access checks.
+ */
+export function reportAccessId(artifactsDir, reportId) {
+  const contractPath = REPORT_ID_SHAPE.test(reportId || '') && join(artifactsDir, reportId, 'report-contract.json');
+  if (!contractPath || !existsSync(contractPath)) return reportId;
+  try {
+    const declared = JSON.parse(readFileSync(contractPath, 'utf8')).accessReportId;
+    return typeof declared === 'string' && REPORT_ID_SHAPE.test(declared) ? declared : reportId;
+  } catch {
+    return reportId;
+  }
+}
+
 /** The report's SQL contract, or the error answer when it cannot be queried. */
 function loadQueryContract(artifactsDir, reportId) {
   const contractPath = REPORT_ID_SHAPE.test(reportId || '') && join(artifactsDir, reportId, 'report-contract.json');
@@ -221,6 +252,40 @@ function loadQueryContract(artifactsDir, reportId) {
   return { contract };
 }
 
+const CALENDAR_DAY = /^(\d{4})-(\d{2})-(\d{2})$/;
+/** True for a real `yyyy-MM-dd` calendar day (2026-02-30 is not one). */
+export function isCalendarDay(value) {
+  const m = CALENDAR_DAY.exec(typeof value === 'string' ? value : '');
+  if (!m) return false;
+  const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  const probe = new Date(Date.UTC(y, mo - 1, d));
+  return probe.getUTCFullYear() === y && probe.getUTCMonth() === mo - 1 && probe.getUTCDate() === d;
+}
+
+/** The calendar day `offset` days from today, on the server's own clock (`yyyy-MM-dd`). */
+function dayFromToday(offset = 0, now = new Date()) {
+  const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + offset);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+/**
+ * The 400 answer for a date parameter that cannot be a date, or null. Contract-driven: every declared `type: 'date'`
+ * parameter the request fills must be a real `yyyy-MM-dd` day (`INVALID_DATE`, instead of the SQL failing on it as a
+ * 500 `QUERY_FAILED`); one declared `noFuture: true` (the Stock report's dates) must not be after today (`FUTURE_DATE`),
+ * with a day of slack so a client ahead of the server's clock is not refused for its own "today". An empty or absent
+ * value is left to the contract's own rules (`required`, a default). Valid input is never touched.
+ */
+export function invalidDateParam(contract, params, now = new Date()) {
+  for (const p of contract?.parameters || []) {
+    if (p.type !== 'date') continue;
+    const raw = params?.[p.name];
+    if (raw === undefined || raw === null || raw === '') continue;
+    if (!isCalendarDay(raw)) return errorResult(400, 'INVALID_DATE', `Parameter ${p.name} must be a calendar date (yyyy-MM-dd)`);
+    if (p.noFuture && raw > dayFromToday(1, now)) return errorResult(400, 'FUTURE_DATE', `Parameter ${p.name} cannot be in the future`);
+  }
+  return null;
+}
+
 /** Params, limit and split mode from the request body, or the 400 answer. */
 function parseQueryRequest(rawBody, contract) {
   // JSON `null`, a number or a string is valid JSON but no request object: read it as `{}`.
@@ -233,6 +298,17 @@ function parseQueryRequest(rawBody, contract) {
     return { error: errorResult(400, 'SPLIT_NOT_SUPPORTED') };
   }
   return { params, limit, isSplit };
+}
+
+/** The report's contract and the request's params, limit and split mode, or the first 400 / 404 / 500 answer (contract, request shape, dates). */
+function prepareQueryRequest(artifactsDir, reportId, body) {
+  const { contract, error: contractError } = loadQueryContract(artifactsDir, reportId);
+  if (contractError) return { error: contractError };
+  const parsed = parseQueryRequest(body, contract);
+  if (parsed.error) return { error: parsed.error };
+  const badDate = invalidDateParam(contract, parsed.params);
+  if (badDate) return { error: badDate };
+  return { contract, ...parsed };
 }
 
 /**
@@ -263,7 +339,7 @@ export async function handleReportQuery({ reportId, headers, method, body = {} }
     // Without a session cookie resolveReportSession throws NO_SESSION first,
     // so the access check below is never awaited with a null session.
     const early = accessCheckSession(headers);
-    const accessP = early ? assertReportAccess(early, reportId, deps) : null;
+    const accessP = early ? assertReportAccess(early, reportAccessId(artifactsDir, reportId), deps) : null;
     accessP?.catch(() => {});
     session = await resolveReportSession(headers, { method, ...deps });
     await accessP;
@@ -271,9 +347,7 @@ export async function handleReportQuery({ reportId, headers, method, body = {} }
     return reportAuthErrorBody(e);
   }
 
-  const { contract, error: contractError } = loadQueryContract(artifactsDir, reportId);
-  if (contractError) return contractError;
-  const { params, limit, isSplit, error: requestError } = parseQueryRequest(body, contract);
+  const { contract, params, limit, isSplit, error: requestError } = prepareQueryRequest(artifactsDir, reportId, body);
   if (requestError) return requestError;
 
   // Every failure from here on (no DB config, DB down, bad SQL) is an answer,
