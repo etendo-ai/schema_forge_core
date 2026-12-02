@@ -22,7 +22,7 @@
  * caller's job, because each engine owns its own pool.
  */
 
-import { pickLabel } from './report-i18n.js';
+import { docTypeLabel, pickLabel } from './report-i18n.js';
 
 /**
  * Strips binary floating-point accumulation noise from an amount, without
@@ -1239,4 +1239,191 @@ export function buildRenderJournal(rows, params = {}, contract = {}, locale = 'e
   const debit = cleanAmount(marked.reduce((s, e) => s + e.debit, 0));
   const credit = cleanAmount(marked.reduce((s, e) => s + e.credit, 0));
   return { by, groups, totals: { debit, credit, entries: marked.length, unbalanced: marked.filter((e) => !e.balanced).length } };
+}
+
+// ---------------------------------------------------------------------------
+// General Ledger (ETP-6512): one block per account, its lines with a running balance
+// ---------------------------------------------------------------------------
+
+/** The ways the lines of one account can be grouped (`''` = not grouped) and the row field each reads. */
+export const LEDGER_GROUPINGS = ['', 'bpartner', 'product', 'project', 'costcenter'];
+const LEDGER_GROUP_FIELD = { bpartner: 'bpname', product: 'productname', project: 'projectname', costcenter: 'costcentername' };
+const LEDGER_ROW_TO_LINE = { bpname: 'bpName', productname: 'productName', projectname: 'projectName', costcentername: 'costCenterName' };
+
+/** The sort keys of the lines: `date` keeps the SQL order; `amount` sorts by |debit - credit|, largest first. */
+export const LEDGER_SORTS = ['date', 'amount'];
+
+/** `expandedAccounts` for "every account open" / "every account closed"; anything else is a comma-joined code list. */
+export const LEDGER_EXPAND_ALL = 'all';
+export const LEDGER_EXPAND_NONE = 'none';
+
+function toLedgerLine(row, index, locale) {
+  const debit = amountOf(row.amtacctdr);
+  const credit = amountOf(row.amtacctcr);
+  // As printed, so a search matches what the screen and the export show.
+  const documentType = docTypeLabel(row.docbasetype, row.isreturn, row.document_type || '', locale);
+  const documentNo = row.documentno || '';
+  const bpName = row.bpname || '';
+  const description = row.description || '';
+  return {
+    index, factAcctGroupId: row.fact_acct_group_id, date: sqlDateDay(row.dateacct), entryNo: row.entry_no ?? null,
+    documentType, docBaseType: row.docbasetype || null, isReturn: row.isreturn || null, documentNo, description, bpName,
+    // The two printed cells: the document (type and number) and the detail (contact and description).
+    document: [documentType, documentNo].filter(Boolean).join(' '), detail: [bpName, description].filter(Boolean).join(' · '),
+    productName: row.productname || '', projectName: row.projectname || '', costCenterName: row.costcentername || '',
+    tableId: row.ad_table_id ?? null, recordId: row.record_id ?? null, debit, credit, amount: debit - credit,
+  };
+}
+
+/** Lines + their opening -> the block a template prints: each line's running balance, the period sums, the closing. */
+function ledgerBlock(lines, opening) {
+  let running = opening.total;
+  let debit = 0;
+  let credit = 0;
+  const withRunning = lines.map((line) => {
+    // Raw accumulator, cleaned once per displayed value (see buildNestedGroups).
+    running += line.amount;
+    debit += line.debit;
+    credit += line.credit;
+    return { ...line, runningBalance: cleanAmount(running) };
+  });
+  return {
+    opening, lines: withRunning, debit: cleanAmount(debit), credit: cleanAmount(credit), movement: cleanAmount(debit - credit),
+    closing: {
+      amtacctdr: cleanAmount(opening.amtacctdr + debit),
+      amtacctcr: cleanAmount(opening.amtacctcr + credit),
+      total: cleanAmount(opening.total + debit - credit),
+    },
+  };
+}
+
+// Plain `<`, as PostgreSQL's C collation orders the codes in the main query.
+const byCode = (a, b) => (a.value < b.value ? -1 : Number(a.value > b.value));
+
+/** Accounts that only have an opening balance (no line in the period), for `includeZero`. */
+function openingOnlyAccounts(openingRows, known) {
+  const found = new Map();
+  for (const r of openingRows || []) {
+    const value = r.value || '';
+    if (!known.has(value) && !found.has(value)) found.set(value, { value, name: r.name || '', accountId: r.account_id ?? null, lines: [] });
+  }
+  return [...found.values()].filter((a) => Math.abs(foldOpeningBalance(openingRows, a.value).total) >= BALANCE_TOLERANCE);
+}
+
+/**
+ * Ledger rows (SQL order: account code, then date) + `openingQuery` rows -> one account per code, in code
+ * order: `{ key, value, name, accountId, opening, lines, debit, credit, closing }`. Every line carries its
+ * running balance from the opening. `includeZero` adds the accounts with an opening balance and no line.
+ * `locale` is the language of each line's document type (`docTypeLabel`).
+ */
+export function toLedgerAccounts(rows = [], openingRows = [], { includeZero = false, locale = 'en_US' } = {}) {
+  const byValue = new Map();
+  rows.forEach((row, i) => {
+    const value = row.value || '';
+    if (!byValue.has(value)) byValue.set(value, { value, name: row.name || '', accountId: row.account_id ?? null, lines: [] });
+    byValue.get(value).lines.push(toLedgerLine(row, i, locale));
+  });
+  const accounts = [...byValue.values(), ...(includeZero ? openingOnlyAccounts(openingRows, byValue) : [])].sort(byCode);
+  return accounts.map((a) => ({
+    key: a.value, value: a.value, name: a.name, accountId: a.accountId,
+    ...ledgerBlock(a.lines, foldOpeningBalance(openingRows, a.value)),
+  }));
+}
+
+/** An amount as a user may type it: plain, two decimals with a point or a comma, grouped either way. */
+function amountTexts(n) {
+  const fixed = Math.abs(n).toFixed(2);
+  const [int, dec] = fixed.split('.');
+  const grouped = (sep) => int.replace(/\B(?=(\d{3})+(?!\d))/g, sep);
+  return [String(Math.abs(n)), fixed, `${int},${dec}`, `${grouped('.')},${dec}`, `${grouped(',')}.${dec}`];
+}
+
+const lineMatches = (line, needle) => [line.entryNo, line.documentNo, line.bpName, line.description, line.documentType, line.date,
+  ...amountTexts(line.amount)].some((v) => v != null && String(v).toLowerCase().includes(needle));
+
+/**
+ * One account's lines as the screen shows them, in `groups` (one group, key '', when not grouped):
+ * - grouped, each group has its own opening (the account's opening for that contact / product / ...)
+ *   and its own running balance, as the old grouped export;
+ * - `needle` hides the lines that do not contain it, unless the account's code or name does; the running
+ *   balance and the sums stay the real ones, a search only hides lines;
+ * - `sort: 'amount'` orders by |amount| and blanks the running balance, meaningless out of date order.
+ * Null when the search leaves the account with no line.
+ */
+function shapeLedgerAccount(account, openingRows, { by, sort, needle }) {
+  const field = LEDGER_GROUP_FIELD[by];
+  const blocks = field ? ledgerGroups(account, openingRows, field) : [{ ...account, key: '' }];
+  const accountMatches = !needle || `${account.value} ${account.name}`.toLowerCase().includes(needle);
+  const groups = blocks
+    .map((g) => ({ ...g, lines: sortLedgerLines(accountMatches ? g.lines : g.lines.filter((l) => lineMatches(l, needle)), sort) }))
+    .filter((g) => accountMatches || g.lines.length > 0);
+  if (groups.length === 0 && !accountMatches) return null;
+  const { lines, ...block } = account; // the lines travel inside `groups`, once
+  return { ...block, groups };
+}
+
+function ledgerGroups(account, openingRows, field) {
+  const byKey = new Map();
+  for (const line of account.lines) {
+    const key = line[LEDGER_ROW_TO_LINE[field]] || '';
+    if (!byKey.has(key)) byKey.set(key, []);
+    byKey.get(key).push(line);
+  }
+  return [...byKey.entries()].map(([key, lines]) => ({ key, ...ledgerBlock(lines, foldOpeningBalance(openingRows, account.value, field, key)) }));
+}
+
+function sortLedgerLines(lines, sort) {
+  if (sort !== 'amount') return lines;
+  return [...lines]
+    .sort((a, b) => Math.abs(b.amount) - Math.abs(a.amount) || a.index - b.index)
+    .map((l) => ({ ...l, runningBalance: null }));
+}
+
+/**
+ * The accounts as the screen shows them: `{ by, sort, accounts: [{ ...account, groups }], totals }`.
+ * `options`: `search` (text), `sort` (`date` | `amount`), `groupBy` (one of LEDGER_GROUPINGS).
+ * The totals add up the accounts shown: their opening, period and closing amounts.
+ */
+export function shapeLedger(accounts, openingRows = [], { search = '', sort = 'date', groupBy = '' } = {}) {
+  const by = LEDGER_GROUPINGS.includes(groupBy) ? groupBy : '';
+  const order = LEDGER_SORTS.includes(sort) ? sort : 'date';
+  const needle = String(search || '').trim().toLowerCase();
+  const shown = accounts.map((a) => shapeLedgerAccount(a, openingRows, { by, sort: order, needle })).filter(Boolean);
+  const sum = (pick) => cleanAmount(shown.reduce((s, a) => s + pick(a), 0));
+  return {
+    by, sort: order, accounts: shown,
+    totals: {
+      accounts: shown.length, opening: sum((a) => a.opening.total), debit: sum((a) => a.debit),
+      credit: sum((a) => a.credit), closing: sum((a) => a.closing.total),
+    },
+  };
+}
+
+/** The label of a group of lines; a line with no contact / product / ... reads the contract's `ledgerNoValue`. */
+export function ledgerGroupLabel(key, contract = {}, locale = 'en_US') {
+  return key || pickLabel(contract.labels?.ledgerNoValue, locale, '—');
+}
+
+/**
+ * What a General Ledger RENDER prints, from the interactive view's params; null when the view did not send
+ * `expandedAccounts` (the old viewer), so its export renders exactly as before.
+ * - `expandedAccounts`: `all` | `none` | comma-joined codes of the open accounts.
+ * - `ledgerSearch`, `ledgerSort` (`date` | `amount`), `ledgerGroupBy`, `includeZero`: as `shapeLedger`.
+ */
+export function buildRenderLedger(rows, openingRows = [], params = {}, contract = {}, locale = 'en_US') {
+  const expanded = params.expandedAccounts;
+  if (expanded === undefined || expanded === null || expanded === '') return null;
+  const accounts = toLedgerAccounts(rows, openingRows, { includeZero: params.includeZero === 'true' || params.includeZero === true, locale });
+  const ledger = shapeLedger(accounts, openingRows, { search: params.ledgerSearch, sort: params.ledgerSort, groupBy: params.ledgerGroupBy });
+  // `none` needs no case of its own: no account code equals it, so nothing is open.
+  const open = expanded === LEDGER_EXPAND_ALL ? null : new Set(keyList(expanded));
+  return {
+    ...ledger,
+    accounts: ledger.accounts.map((a) => ({
+      ...a, expanded: open === null || open.has(a.key),
+      // What a flat export (xlsx / csv) prints per account: its lines, or one row with its sums.
+      showLines: (open === null || open.has(a.key)) && a.groups.some((g) => g.lines.length > 0),
+      groups: a.groups.map((g) => ({ ...g, label: ledger.by ? ledgerGroupLabel(g.key, contract, locale) : '' })),
+    })),
+  };
 }

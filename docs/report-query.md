@@ -68,6 +68,29 @@ Shape: `{ by, groups: [{ key, label, entries, debit, credit }], totals: { debit,
 
 Functional reference: `docs/generated-custom-windows/report-journal-entries.md` in `etendo_schema_forge`.
 
+## Account blocks body (`body: 'ledger'`, ETP-6512)
+
+A contract with `"body": "ledger"` is a general ledger: one row per line in account-code order, plus `openingRows` (`sql.openingQuery`, the balance before the period, by account and dimension). On `/render`, `resolveReportData` (both engines, through `interactiveBodyMeta` in the report-server) adds `meta.ledger = buildRenderLedger(rows, openingRows, params, contract, locale)` when `expandedAccounts` is sent; otherwise nothing changes.
+
+Pure functions (`cli/src/report-grouping.js`), shared by the SPA view and `/render`:
+
+- `toLedgerAccounts(rows, openingRows, { includeZero, locale })` returns one account per code, in code order (plain `<`, like PostgreSQL's C collation), each `{ key, value, name, accountId, opening, lines, debit, credit, movement, closing }`.
+  - `opening` and `closing` are `{ amtacctdr, amtacctcr, total }`.
+  - Each line carries `runningBalance` from the opening; the raw accumulator is cleaned once per row, as in `buildNestedGroups`.
+  - The line's `documentType` is already `docTypeLabel`led. `document` is the type plus the number, and `detail` is the contact · the description: the two printed cells.
+  - `includeZero` adds the accounts with an opening ≠ 0 and no line.
+- `shapeLedger(accounts, openingRows, { search, sort, groupBy })` returns `{ by, sort, accounts: [{ ...account, groups }], totals }`.
+  - `groups` is one group with key `''` when not grouped. Grouped by one of `LEDGER_GROUPINGS` (`bpartner`, `product`, `project`, `costcenter`), each group gets its own opening (`foldOpeningBalance` with the dimension) and running balance.
+  - The search hides lines, but the balances are computed before it. An account whose code or name matches keeps every line. Amounts match plain, fixed, or grouped either way, with no locale formatter, so the view and the export agree.
+  - `sort: 'amount'` (`LEDGER_SORTS`) orders by |amount| and sets `runningBalance` to null.
+- `buildRenderLedger` reads these hidden parameters:
+  - `expandedAccounts`: `'all'` (`LEDGER_EXPAND_ALL`), `'none'` (`LEDGER_EXPAND_NONE`) or comma-joined codes. Absent or blank: no `meta.ledger`.
+  - `ledgerSearch`, `ledgerSort`, `ledgerGroupBy` and `includeZero`.
+  
+  Each account adds `expanded` and `showLines` (open and has a line: a flat export prints its lines, else one row with its sums). Group labels come from `ledgerGroupLabel` (the value, or the contract's `labels.ledgerNoValue`).
+
+Functional reference: `docs/generated-custom-windows/report-general-ledger.md` in `etendo_schema_forge`.
+
 ## Columns by period (ETP-6239)
 
 **Compatibility: without `periods`, nothing changes.** `runReportSql`, `handleReportQuery`, the render and every response are exactly what they were; the new code only runs when the request carries `periods` AND the contract declares the period query. A contract without `sql.periodQuery` / `sql.splitPeriodQuery` ignores `periods`. That is what lets this ship to core `main` alone, ahead of the functional change that sends it (the report-server runs core `main`).
