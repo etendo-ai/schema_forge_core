@@ -300,6 +300,17 @@ function parseQueryRequest(rawBody, contract) {
   return { params, limit, isSplit };
 }
 
+/** The report's contract and the request's params, limit and split mode, or the first 400 / 404 / 500 answer (contract, request shape, dates). */
+function prepareQueryRequest(artifactsDir, reportId, body) {
+  const { contract, error: contractError } = loadQueryContract(artifactsDir, reportId);
+  if (contractError) return { error: contractError };
+  const parsed = parseQueryRequest(body, contract);
+  if (parsed.error) return { error: parsed.error };
+  const badDate = invalidDateParam(contract, parsed.params);
+  if (badDate) return { error: badDate };
+  return { contract, ...parsed };
+}
+
 /**
  * The whole route, engine-independent. Order matters: the session and the
  * org check run BEFORE any report SQL, and a failure never reaches the DB.
@@ -336,12 +347,8 @@ export async function handleReportQuery({ reportId, headers, method, body = {} }
     return reportAuthErrorBody(e);
   }
 
-  const { contract, error: contractError } = loadQueryContract(artifactsDir, reportId);
-  if (contractError) return contractError;
-  const { params, limit, isSplit, error: requestError } = parseQueryRequest(body, contract);
+  const { contract, params, limit, isSplit, error: requestError } = prepareQueryRequest(artifactsDir, reportId, body);
   if (requestError) return requestError;
-  const badDate = invalidDateParam(contract, params);
-  if (badDate) return badDate;
 
   // Every failure from here on (no DB config, DB down, bad SQL) is an answer,
   // never a throw: the dev engine's middleware has no outer catch.

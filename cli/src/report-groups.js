@@ -209,6 +209,71 @@ function productKpis(leaves, compare) {
   };
 }
 
+/** The id of a node: its parent's chain and its own key, `|`-joined (the first level has no parent chain). */
+const chainOf = (parentChain, key) => (parentChain ? `${parentChain}|${key}` : key);
+
+/** `members` bucketed by `keyOf(member)`, each bucket in input order and the buckets in first-seen order. */
+function bucketBy(members, keyOf) {
+  const buckets = new Map();
+  for (const member of members) {
+    const key = keyOf(member);
+    if (!buckets.has(key)) buckets.set(key, []);
+    buckets.get(key).push(member);
+  }
+  return buckets;
+}
+
+/** Adds the item nodes of `members` under `parentChain`: one per leaf, or one per product when the products are merged. */
+function addItemLevel(ctx, members, depth, parentChain) {
+  const { compare, mergeProducts, labelDimension, showWarehouse, compareSiblings, out } = ctx;
+  const itemLeaves = mergeProducts
+    ? [...bucketBy(members, (leaf) => leaf.row.product_id).values()].map((list) => mergeByProduct(list, compare))
+    : members;
+  const items = itemLeaves.map((leaf) => itemNode({
+    chain: chainOf(parentChain, `item:${leaf.row.warehouse_id}:${leaf.row.product_id}`), leaf, labelDimension, level: depth, compare, showWarehouse,
+  }));
+  items.sort(compareSiblings);
+  for (const item of items) { item.node.parentId = parentChain || null; out.push(item.node); }
+  return items.length;
+}
+
+/** Adds the group nodes of `dimension` under `parentChain`, each followed by its own subtree. */
+function addGroupLevel(ctx, dimension, members, depth, parentChain) {
+  const { compare, compareSiblings, out } = ctx;
+  const dim = DIMENSIONS[dimension];
+  const groups = [...bucketBy(members, (leaf) => String(leaf.row[dim.id] ?? ''))].map(([id, list]) => {
+    const first = list[0].row;
+    const g = groupNode({
+      chain: chainOf(parentChain, `${dimension}:${id}`), id, name: first[dim.name] ?? '',
+      code: dim.code ? first[dim.code] : null, level: depth, dimension, leaves: list, compare,
+    });
+    return { ...g, list, sortName: dim.code ? `${first[dim.code] ?? ''} ${first[dim.name] ?? ''}` : (first[dim.name] ?? '') };
+  });
+  groups.sort(compareSiblings);
+  for (const g of groups) {
+    g.node.parentId = parentChain || null;
+    out.push(g.node);
+    g.node.childCount = addLevel(ctx, g.list, depth + 1, g.node.node_id);
+  }
+  return groups.length;
+}
+
+/** Adds the nodes under `parentChain` for `members` to `ctx.out`, returns how many direct children it added. */
+function addLevel(ctx, members, depth, parentChain) {
+  const dimension = ctx.levels[depth];
+  return dimension ? addGroupLevel(ctx, dimension, members, depth, parentChain) : addItemLevel(ctx, members, depth, parentChain);
+}
+
+/** Sets `indent` / `indentClass` on every row of `out` (tree order: a parent comes before its children). */
+function assignIndents(out) {
+  const indentOf = new Map();
+  for (const row of out) {
+    row.indent = row.parentId ? indentOf.get(row.parentId) + 1 : 0;
+    row.indentClass = `ind-${Math.min(row.indent, 6)}`;
+    indentOf.set(row.node_id, row.indent);
+  }
+}
+
 /**
  * The grouped tree of a stock answer.
  *
@@ -235,60 +300,9 @@ export function buildGroupedTree(rows, opts = {}) {
   // "Sin agrupar": one item per warehouse x product, so the item names its warehouse. Grouped by category alone: one item per product.
   const showWarehouse = levels.length === 0;
   const mergeProducts = levels.length === 1 && levels[0] === 'category';
-  const chainOf = (parentChain, key) => `${parentChain ? `${parentChain}|` : ''}${key}`;
-
   const out = [];
-  /** Adds the nodes under `parentChain` for `members`, returns how many direct children it added. */
-  const addLevel = (members, depth, parentChain) => {
-    const dimension = levels[depth];
-    if (!dimension) {
-      let itemLeaves = members;
-      if (mergeProducts) {
-        const byProduct = new Map();
-        for (const leaf of members) {
-          if (!byProduct.has(leaf.row.product_id)) byProduct.set(leaf.row.product_id, []);
-          byProduct.get(leaf.row.product_id).push(leaf);
-        }
-        itemLeaves = [...byProduct.values()].map((list) => mergeByProduct(list, compare));
-      }
-      const items = itemLeaves.map((leaf) => itemNode({
-        chain: chainOf(parentChain, `item:${leaf.row.warehouse_id}:${leaf.row.product_id}`), leaf, labelDimension, level: depth, compare, showWarehouse,
-      }));
-      items.sort(compareSiblings);
-      for (const item of items) { item.node.parentId = parentChain || null; out.push(item.node); }
-      return items.length;
-    }
-    const dim = DIMENSIONS[dimension];
-    const byId = new Map();
-    for (const leaf of members) {
-      const id = String(leaf.row[dim.id] ?? '');
-      if (!byId.has(id)) byId.set(id, []);
-      byId.get(id).push(leaf);
-    }
-    const groups = [...byId].map(([id, list]) => {
-      const first = list[0].row;
-      const g = groupNode({
-        chain: chainOf(parentChain, `${dimension}:${id}`), id, name: first[dim.name] ?? '',
-        code: dim.code ? first[dim.code] : null, level: depth, dimension, leaves: list, compare,
-      });
-      return { ...g, list, sortName: dim.code ? `${first[dim.code] ?? ''} ${first[dim.name] ?? ''}` : (first[dim.name] ?? '') };
-    });
-    groups.sort(compareSiblings);
-    for (const g of groups) {
-      g.node.parentId = parentChain || null;
-      out.push(g.node);
-      g.node.childCount = addLevel(g.list, depth + 1, g.node.node_id);
-    }
-    return groups.length;
-  };
-  addLevel(leaves, 0, '');
-
-  const indentOf = new Map();
-  for (const row of out) {
-    row.indent = row.parentId ? indentOf.get(row.parentId) + 1 : 0;
-    row.indentClass = `ind-${Math.min(row.indent, 6)}`;
-    indentOf.set(row.node_id, row.indent);
-  }
+  addLevel({ levels, compare, mergeProducts, labelDimension, showWarehouse, compareSiblings, out }, leaves, 0, '');
+  assignIndents(out);
 
   const total = figures(sumLeaves(leaves, compare), compare);
   return {
@@ -399,7 +413,32 @@ function round1(value) {
   return value < 0 && out !== 0 ? -out : out;
 }
 
-const variationKind = (v) => (v === null || v === undefined || Math.abs(v) < EPSILON ? 'zero' : v > 0 ? 'up' : 'down');
+const isNil = (v) => v === null || v === undefined;
+
+function variationKind(v) {
+  if (isNil(v) || Math.abs(v) < EPSILON) return 'zero';
+  return v > 0 ? 'up' : 'down';
+}
+
+/** The kind of a row's change in %: `new` / `none` without a base, else `zero` when it rounds to 0,0 % (no arrow), else up / down. */
+function pctKindOf(current, variation, pct, rounded) {
+  if (isNil(pct)) return !isNil(current) && Math.abs(current) >= EPSILON ? 'new' : 'none';
+  // A change that rounds to 0,0 % has no arrow (the prototype's rule), whatever the amount did.
+  return rounded === 0 ? 'zero' : variationKind(variation);
+}
+
+/** What one measure (`qty` / `value`) of a row says about its change: the kinds, the % size and its machine formats. */
+function measureVariation(measure, current, variation, pct) {
+  const rounded = round1(pct);
+  return {
+    [`${measure}VarKind`]: isNil(variation) ? 'none' : variationKind(variation),
+    [`${measure}PctKind`]: pctKindOf(current, variation, pct, rounded),
+    [`${measure}PctAbs`]: rounded === null ? null : Math.abs(rounded),
+    // Machine formats (Excel / CSV): the screen's one decimal, empty where there is no base.
+    [`${measure}PctR1`]: rounded,
+    [`${measure}PctFixed1`]: rounded === null ? '' : rounded.toFixed(1),
+  };
+}
 
 /**
  * What the print says about a row's change, read like the screen does: the amount is "—" when there is none (`none` / `zero`),
@@ -407,22 +446,10 @@ const variationKind = (v) => (v === null || v === undefined || Math.abs(v) < EPS
  * with no arrow), else `up` / `down` with its absolute size. The templates only pick the wording; `...PctAbs` is the size.
  */
 export function renderVariation(node) {
-  const out = {};
-  for (const [measure, current, variation, pct] of [
-    ['qty', node.qty, node.qtyVariation, node.qtyVariationPct],
-    ['value', node.value, node.valueVariation, node.valueVariationPct],
-  ]) {
-    out[`${measure}VarKind`] = variation === null || variation === undefined ? 'none' : variationKind(variation);
-    const rounded = round1(pct);
-    if (pct === null || pct === undefined) out[`${measure}PctKind`] = current !== null && current !== undefined && Math.abs(current) >= EPSILON ? 'new' : 'none';
-    // A change that rounds to 0,0 % has no arrow (the prototype's rule), whatever the amount did.
-    else out[`${measure}PctKind`] = rounded === 0 ? 'zero' : variationKind(variation);
-    out[`${measure}PctAbs`] = rounded === null ? null : Math.abs(rounded);
-    // Machine formats (Excel / CSV): the screen's one decimal, empty where there is no base.
-    out[`${measure}PctR1`] = rounded;
-    out[`${measure}PctFixed1`] = rounded === null ? '' : rounded.toFixed(1);
-  }
-  return out;
+  return {
+    ...measureVariation('qty', node.qty, node.qtyVariation, node.qtyVariationPct),
+    ...measureVariation('value', node.value, node.valueVariation, node.valueVariationPct),
+  };
 }
 
 /**
@@ -432,13 +459,28 @@ export function renderVariation(node) {
  */
 function renderFlatFields(rows) {
   const byId = new Map(rows.map((r) => [r.node_id, r]));
-  const rootOf = (r) => { let top = r; while (top.parentId && byId.has(top.parentId)) top = byId.get(top.parentId); return top; };
-  return rows.map((r) => ({
-    ...r,
-    group: rootOf(r).type === 'group' ? (rootOf(r).name ?? '') : '', // an item under no group sits in none
-    printCode: r.type === 'item' ? (r.name === r.product_name || r.name === '' ? (r.product_value ?? '') : '') : (r.groupType === 'product' ? (r.product_value ?? '') : ''),
-    printName: r.type === 'item' && r.showWarehouse && r.warehouse_name && (r.name === r.product_name) ? `${r.name} · ${r.warehouse_name}` : (r.name ?? ''),
-  }));
+  const rootOf = (r) => {
+    let top = r;
+    while (top.parentId && byId.has(top.parentId)) {
+      top = byId.get(top.parentId);
+    }
+    return top;
+  };
+  return rows.map((r) => {
+    const root = rootOf(r);
+    return {
+      ...r,
+      group: root.type === 'group' ? (root.name ?? '') : '', // an item under no group sits in none
+      printCode: printCodeOf(r),
+      printName: r.type === 'item' && r.showWarehouse && r.warehouse_name && (r.name === r.product_name) ? `${r.name} · ${r.warehouse_name}` : (r.name ?? ''),
+    };
+  });
+}
+
+/** The product reference a printed row shows: an item named by its product, or a product group; none for any other row. */
+function printCodeOf(r) {
+  if (r.type === 'item') return r.name === r.product_name || r.name === '' ? (r.product_value ?? '') : '';
+  return r.groupType === 'product' ? (r.product_value ?? '') : '';
 }
 
 /**

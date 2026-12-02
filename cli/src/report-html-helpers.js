@@ -126,11 +126,11 @@ export function createReportHelpers({ numberFormat } = {}) {
   // Generated per call with the instance separators baked in on the jsreport path (see buildJsreportHelpersString).
   function formatPercent1(value) {
     if (value == null) return '';
-    var num = Number(value);
+    const num = Number(value);
     if (isNaN(num)) return String(value);
-    var fmt = new Intl.NumberFormat('es-ES', { minimumFractionDigits: 1, maximumFractionDigits: 1, useGrouping: true });
-    var formatted = fmt.format(num);
-    var zero = fmt.format(0);
+    const fmt = new Intl.NumberFormat('es-ES', { minimumFractionDigits: 1, maximumFractionDigits: 1, useGrouping: true });
+    const formatted = fmt.format(num);
+    const zero = fmt.format(0);
     return formatted === '-' + zero ? zero : formatted;
   }
 
