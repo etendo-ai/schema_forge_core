@@ -1369,7 +1369,13 @@ function ledgerGroups(account, openingRows, field) {
     if (!byKey.has(key)) byKey.set(key, []);
     byKey.get(key).push(line);
   }
-  return [...byKey.entries()].map(([key, lines]) => ({ key, ...ledgerBlock(lines, foldOpeningBalance(openingRows, account.value, field, key)) }));
+  // A contact / product / ... with an opening balance and no line in the period keeps its group, so the groups add up to the account.
+  for (const r of openingRows || []) {
+    if ((r.value || '') === account.value && !byKey.has(r[field] || '')) byKey.set(r[field] || '', []);
+  }
+  return [...byKey.entries()]
+    .map(([key, lines]) => ({ key, ...ledgerBlock(lines, foldOpeningBalance(openingRows, account.value, field, key)) }))
+    .filter((g) => g.lines.length > 0 || Math.abs(g.opening.total) >= BALANCE_TOLERANCE);
 }
 
 function sortLedgerLines(lines, sort) {

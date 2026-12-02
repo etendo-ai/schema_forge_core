@@ -1748,6 +1748,30 @@ describe('General Ledger account blocks', () => {
     });
   });
 
+  describe('shapeLedger — a group with an opening and no line in the period', () => {
+    const withIdle = [
+      ...opening,
+      { value: '4300', name: 'Clientes', account_id: 'id-4300', bpname: 'Beta', openingdr: 25, openingcr: 0, openingtotal: 25 },
+      { value: '4300', name: 'Clientes', account_id: 'id-4300', bpname: 'Nil', openingdr: 0, openingcr: 0, openingtotal: 0 },
+    ];
+    const account = () => shapeLedger(toLedgerAccounts(rows, withIdle), withIdle, { groupBy: 'bpartner' }).accounts.find((a) => a.value === '4300');
+    it('keeps its own group: the opening, no lines, closing = opening; the groups add up to the account', () => {
+      const a = account();
+      const beta = a.groups.find((g) => g.key === 'Beta');
+      assert.equal(beta.lines.length, 0);
+      assert.equal(beta.opening.total, 25);
+      assert.equal(beta.closing.total, 25);
+      assert.equal(a.groups.reduce((sum, g) => sum + g.closing.total, 0), a.closing.total);
+    });
+    it('a key with a zero opening and no lines gets no group', () => {
+      assert.ok(!account().groups.some((g) => g.key === 'Nil'));
+    });
+    it('is hidden under a search that does not match the account', () => {
+      const l = shapeLedger(toLedgerAccounts(rows, withIdle), withIdle, { groupBy: 'bpartner', search: 'refund' });
+      assert.deepEqual(l.accounts[0].groups.map((g) => g.key), ['']);
+    });
+  });
+
   describe('ledgerGroupLabel', () => {
     const contract = { labels: { ledgerNoValue: { en_US: 'No value', es_ES: 'Sin valor' } } };
     it("labels the '' key with labels.ledgerNoValue and passes a real key through", () => {

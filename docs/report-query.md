@@ -80,7 +80,7 @@ Pure functions (`cli/src/report-grouping.js`), shared by the SPA view and `/rend
   - The line's `documentType` is already `docTypeLabel`led. `document` is the type plus the number, and `detail` is the contact · the description: the two printed cells.
   - `includeZero` adds the accounts with an opening ≠ 0 and no line.
 - `shapeLedger(accounts, openingRows, { search, sort, groupBy })` returns `{ by, sort, accounts: [{ ...account, groups }], totals }`.
-  - `groups` is one group with key `''` when not grouped. Grouped by one of `LEDGER_GROUPINGS` (`bpartner`, `product`, `project`, `costcenter`), each group gets its own opening (`foldOpeningBalance` with the dimension) and running balance.
+  - `groups` is one group with key `''` when not grouped. Grouped by one of `LEDGER_GROUPINGS` (`bpartner`, `product`, `project`, `costcenter`), each group gets its own opening (`foldOpeningBalance` with the dimension) and running balance. A key with an opening balance (≥ 0.005) and no line in the period still gets its group, so the groups add up to the account.
   - The search hides lines, but the balances are computed before it. An account whose code or name matches keeps every line. Amounts match plain, fixed, or grouped either way, with no locale formatter, so the view and the export agree.
   - `sort: 'amount'` (`LEDGER_SORTS`) orders by |amount| and sets `runningBalance` to null.
 - `buildRenderLedger` reads these hidden parameters:
