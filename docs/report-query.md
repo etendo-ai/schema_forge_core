@@ -51,6 +51,23 @@ Hidden report parameter, a comma-joined string of expanded tree row ids. Absent 
 
 Functional reference for the first consumer: `docs/generated-custom-windows/profit-loss.md` in `etendo_schema_forge`.
 
+## Entry list body (`body: 'entries'`, ETP-6513)
+
+A contract with `"body": "entries"` is a journal-style list (one row per line, folded into entries by `fact_acct_group_id` + day). `buildReportDescriptor` forwards `body` when declared. On `/render`, `resolveReportData` (both engines) adds `meta.journal = buildRenderJournal(rows, params, contract, locale)` when `expandedEntries` is sent; otherwise nothing changes.
+
+Hidden parameters read by `buildRenderJournal` (`cli/src/report-grouping.js`):
+
+- `expandedEntries`: `'all'` (`JOURNAL_EXPAND_ALL`), `'none'` (`JOURNAL_EXPAND_NONE`) or comma-joined entry keys. Absent or blank: no `meta.journal`.
+- `entryKeys`: comma-joined keys to keep (`'none'` keeps nothing). Absent or blank: every entry.
+- `entrySort`: `date` or `entry`, optional `:desc`. Default `date` ascending. The sort is stable.
+- `entryGroupBy`: one of `JOURNAL_GROUPINGS` (`''`, `day`, `month`, `family`).
+
+Shape: `{ by, groups: [{ key, label, entries, debit, credit }], totals: { debit, credit, entries, unbalanced } }`. Each entry: `key, factAcctGroupId, date, entryNo, documentType, docBaseType, isReturn, documentNo, family, bpName, description, lines, debit, credit, balanced, open`. Group labels come from `journalGroupLabel` (the contract's `entryFamily` option label for `family`; `Intl` in UTC for `day` / `month`). The UI string `unbalanced` is in `REPORT_UI_STRINGS`.
+
+`docTypeLabel(docbasetype, isreturn, translatedName, locale)` (`cli/src/report-i18n.js`) is the document-type label the reports print (return variants of MMR/MMS first, then `DOC_TYPE_LABEL_OVERRIDES`, else the translated name). The jsreport helper `translateDocType` keeps its own copy because it is stringified into the container; change both.
+
+Functional reference: `docs/generated-custom-windows/report-journal-entries.md` in `etendo_schema_forge`.
+
 ## Columns by period (ETP-6239)
 
 **Compatibility: without `periods`, nothing changes.** `runReportSql`, `handleReportQuery`, the render and every response are exactly what they were; the new code only runs when the request carries `periods` AND the contract declares the period query. A contract without `sql.periodQuery` / `sql.splitPeriodQuery` ignores `periods`. That is what lets this ship to core `main` alone, ahead of the functional change that sends it (the report-server runs core `main`).
@@ -115,6 +132,8 @@ Functional reference for the first consumer: `docs/generated-custom-windows/prof
 Both are opt-in and structural (no report id in code); a contract without them answers exactly as before.
 
 **`balanceCheck: true`** (contract top level, server-side, not forwarded in the descriptor). The `/query` tree answer (plain or with `periods`) gets `balance: { balanced, activo, pnPasivo, diff }`: the rows with no `parentId` (the top of each side) per `group` in the displayed sign, the first group (Activo) against the second (Patrimonio Neto y Pasivo); `diff = activo - pnPasivo`, `balanced` when `|diff| < 0.005`. Anything but exactly two root groups -> `balance: null`. `balanceRef` is the same shape for the comparison: with `periods`, `{ sly, prev }` (bucket 0); without, the plain `amount_ref` block, present only with `compareTo=true`. `/query` only: `/render` does not ship it (no template prints it). Computed from the rows the answer shows. The roots of a side may include its TOTAL, a formula row (`isFormula`) over its siblings: when a side has one, that row is the side's value, otherwise the non-formula roots are summed. `activo` / `pnPasivo` are simply the first / second root group (document order), not looked up by name.
+
+**`listReportRoots: true`** (contract top level, server-side; ETP-6083, the Balance Sheet). `buildAccountReportTree` gets `listRoots`: each report root ("A - ACTIVO" / "P - PATRIMONIO NETO Y PASIVO") is listed as an indent-0 row marked `isReportRoot`, its children hang under it, and a root that holds a formula child (its TOTAL) is worth that TOTAL, never the TOTAL added to the groups it totals. Read on every path that builds an account tree: `/query` (plain and period), and `/render` through `buildRenderAccountTree` (so the old viewer's exports list the roots too). Templates print no group band over an `isReportRoot` row. Without the flag a root is a container, never a row (Profit & Loss). The Java port `AccountReportTree` (com.etendoerp.go, MCP) does not list the roots, by decision.
 
 **Result split.** A query that returns `result_onthefly` (`result_onthefly_ref` for the comparison) on a node, or `own_result` / `own_result_sly` / `own_result_prev` in the period queries (the same columns in the split queries), marks the income-summary account: the amount it shows includes an unregularized result. The raw debit - credit goes through the row's sign multiplier and the row gets, in DISPLAYED sign, `result: { onTheFly, posted }` with `posted = amount - onTheFly`:
 
