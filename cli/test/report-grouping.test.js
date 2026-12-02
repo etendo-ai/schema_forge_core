@@ -34,6 +34,10 @@ import {
   searchJournalEntries,
   sortJournalEntries,
   buildRenderJournal,
+  toLedgerAccounts,
+  shapeLedger,
+  ledgerGroupLabel,
+  buildRenderLedger,
 } from '../src/report-grouping.js';
 
 const DIMENSION_CONTRACT = {
@@ -1619,6 +1623,171 @@ describe('Journal entries (ETP-6513)', () => {
       const bad = buildRenderJournal(rows, { expandedEntries: 'all', entrySort: 'bogus', entryGroupBy: 'bogus' }, contract);
       assert.equal(bad.by, '');
       assert.deepEqual(bad.groups[0].entries.map((e) => e.entryNo), [1, 3, 2]);
+    });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// General Ledger account blocks (ETP-6512)
+// ---------------------------------------------------------------------------
+describe('General Ledger account blocks', () => {
+  const row = (value, name, date, dr, cr, over = {}) => ({
+    value, name, account_id: `id-${value}`, dateacct: date, fact_acct_group_id: `g-${value}-${date}`, amtacctdr: dr, amtacctcr: cr,
+    entry_no: 7, documentno: 'INV-1', document_type: 'Factura', docbasetype: 'ARI', isreturn: 'N', description: 'Rent',
+    bpname: 'Acme', ad_table_id: '318', record_id: 'rec-1', ...over,
+  });
+  const rows = [
+    row('4300', 'Clientes', '2026-01-10', 100, 0),
+    row('4300', 'Clientes', '2026-01-20', 0, 30, { bpname: '', description: 'Refund', entry_no: 8, documentno: 'CN-1' }),
+    row('1000', 'Caja', '2026-01-15', 1234.5, 0, { bpname: 'Zeta', description: 'Cash sale' }),
+  ];
+  const opening = [
+    { value: '4300', name: 'Clientes', account_id: 'id-4300', bpname: 'Acme', openingdr: 50, openingcr: 0, openingtotal: 50 },
+    { value: '4300', name: 'Clientes', account_id: 'id-4300', bpname: '', openingdr: 10, openingcr: 0, openingtotal: 10 },
+    { value: '9999', name: 'Zero', account_id: 'id-9999', bpname: '', openingdr: 70, openingcr: 0, openingtotal: 70 },
+    { value: '8888', name: 'Tiny', account_id: 'id-8888', bpname: '', openingdr: 0.001, openingcr: 0, openingtotal: 0.001 },
+  ];
+
+  describe('toLedgerAccounts', () => {
+    it('lists the accounts in code order with the opening from openingRows', () => {
+      const accts = toLedgerAccounts(rows, opening);
+      assert.deepEqual(accts.map((a) => a.value), ['1000', '4300']);
+      assert.equal(accts[1].opening.total, 60);
+      assert.equal(accts[1].accountId, 'id-4300');
+    });
+    it('ends the running balance on closing.total and reports the movement', () => {
+      const a = toLedgerAccounts(rows, opening)[1];
+      assert.deepEqual(a.lines.map((l) => l.runningBalance), [160, 130]);
+      assert.equal(a.lines.at(-1).runningBalance, a.closing.total);
+      assert.equal(a.movement, 70);
+      assert.equal(a.debit, 100);
+      assert.equal(a.credit, 30);
+    });
+    it('builds the document / detail strings and relabels the document type by locale', () => {
+      const [first, second] = toLedgerAccounts(rows, opening, { locale: 'es_ES' })[1].lines;
+      assert.equal(first.documentType, 'Factura de Venta'); // ARI override, not the SQL name
+      assert.equal(first.document, 'Factura de Venta INV-1');
+      assert.equal(first.detail, 'Acme · Rent');
+      assert.equal(second.detail, 'Refund'); // no contact: only the description
+      assert.equal(toLedgerAccounts(rows, opening, { locale: 'en_US' })[1].lines[0].documentType, 'Sales Invoice');
+    });
+    it('includeZero adds only accounts with |opening| >= 0.005 and no lines', () => {
+      assert.deepEqual(toLedgerAccounts(rows, opening).map((a) => a.value), ['1000', '4300']);
+      const withZero = toLedgerAccounts(rows, opening, { includeZero: true });
+      assert.deepEqual(withZero.map((a) => a.value), ['1000', '4300', '9999']);
+      const added = withZero[2];
+      assert.deepEqual(added.lines, []);
+      assert.equal(added.closing.total, 70);
+    });
+  });
+
+  describe('shapeLedger', () => {
+    const accounts = toLedgerAccounts(rows, opening);
+    const linesOf = (l, i = 0) => l.accounts[i].groups[0].lines;
+
+    it('without options keeps every line, one ungrouped group per account, and totals the accounts', () => {
+      const l = shapeLedger(accounts, opening);
+      assert.equal(l.by, '');
+      assert.equal(l.sort, 'date');
+      assert.deepEqual(l.accounts.map((a) => a.groups.length), [1, 1]);
+      assert.equal(l.accounts[0].groups[0].key, '');
+      assert.deepEqual(l.totals, { accounts: 2, opening: 60, debit: 1334.5, credit: 30, closing: 1364.5 });
+    });
+    it('a search hides lines but keeps the running balance and the sums', () => {
+      const l = shapeLedger(accounts, opening, { search: 'refund' });
+      assert.deepEqual(l.accounts.map((a) => a.value), ['4300']);
+      assert.deepEqual(linesOf(l).map((x) => x.documentNo), ['CN-1']);
+      assert.equal(linesOf(l)[0].runningBalance, 130);
+      assert.equal(l.accounts[0].debit, 100);
+      assert.equal(l.accounts[0].closing.total, 130);
+    });
+    it('an account code or name match keeps all its lines', () => {
+      const byCode = shapeLedger(accounts, opening, { search: '4300' });
+      assert.equal(linesOf(byCode).length, 2);
+      assert.equal(shapeLedger(accounts, opening, { search: 'CAJA' }).accounts[0].value, '1000');
+    });
+    it('a search with no match leaves no account', () => {
+      const l = shapeLedger(accounts, opening, { search: 'nothing-matches' });
+      assert.deepEqual(l.accounts, []);
+      assert.equal(l.totals.accounts, 0);
+    });
+    it('an amount search matches plain, comma, dotted-grouped and comma-grouped forms', () => {
+      for (const q of ['1234.5', '1234,50', '1.234,50', '1,234.50']) {
+        const l = shapeLedger(accounts, opening, { search: q });
+        assert.deepEqual(l.accounts.map((a) => a.value), ['1000'], q);
+        assert.equal(linesOf(l).length, 1, q);
+      }
+    });
+    it("sort 'amount' orders by |amount| desc, stable, and nulls the running balance", () => {
+      const tied = toLedgerAccounts([
+        row('1', 'A', '2026-01-01', 10, 0, { documentno: 'first' }),
+        row('1', 'A', '2026-01-02', 0, 50, { documentno: 'big' }),
+        row('1', 'A', '2026-01-03', 10, 0, { documentno: 'second' }),
+      ], []);
+      const l = shapeLedger(tied, [], { sort: 'amount' });
+      assert.deepEqual(linesOf(l).map((x) => x.documentNo), ['big', 'first', 'second']);
+      assert.ok(linesOf(l).every((x) => x.runningBalance === null));
+      assert.equal(l.sort, 'amount');
+      assert.equal(l.accounts[0].closing.total, -30); // the account totals stay real
+    });
+    it('unknown sort / groupBy fall back to date / not grouped', () => {
+      const l = shapeLedger(accounts, opening, { sort: 'bogus', groupBy: 'bogus' });
+      assert.equal(l.sort, 'date');
+      assert.equal(l.by, '');
+    });
+    it("groupBy 'bpartner': per-group opening via the dimension and a running balance per group", () => {
+      const l = shapeLedger(accounts, opening, { groupBy: 'bpartner' });
+      assert.equal(l.by, 'bpartner');
+      const groups = l.accounts[1].groups;
+      assert.deepEqual(groups.map((g) => g.key), ['Acme', '']);
+      assert.equal(groups[0].opening.total, 50);
+      assert.equal(groups[0].lines[0].runningBalance, 150);
+      assert.equal(groups[1].opening.total, 10);
+      assert.equal(groups[1].lines[0].runningBalance, -20);
+      assert.equal(groups[1].closing.total, -20);
+    });
+  });
+
+  describe('ledgerGroupLabel', () => {
+    const contract = { labels: { ledgerNoValue: { en_US: 'No value', es_ES: 'Sin valor' } } };
+    it("labels the '' key with labels.ledgerNoValue and passes a real key through", () => {
+      assert.equal(ledgerGroupLabel('', contract, 'es_ES'), 'Sin valor');
+      assert.equal(ledgerGroupLabel('', contract, 'fr_FR'), 'No value');
+      assert.equal(ledgerGroupLabel('Acme', contract, 'es_ES'), 'Acme');
+      assert.equal(ledgerGroupLabel('', {}, 'en_US'), '—');
+    });
+  });
+
+  describe('buildRenderLedger', () => {
+    const contract = { labels: { ledgerNoValue: { en_US: 'No value', es_ES: 'Sin valor' } } };
+    const build = (params) => buildRenderLedger(rows, opening, params, contract, 'es_ES');
+    it('is null without expandedAccounts (the old viewer renders as before)', () => {
+      assert.equal(build({}), null);
+      assert.equal(build({ expandedAccounts: '' }), null);
+      assert.equal(buildRenderLedger(rows, opening, { expandedAccounts: null }, contract), null);
+    });
+    it("'all' / 'none' / a code list decide which accounts are expanded", () => {
+      const flags = (v) => build({ expandedAccounts: v }).accounts.map((a) => a.expanded);
+      assert.deepEqual(flags('all'), [true, true]);
+      assert.deepEqual(flags('none'), [false, false]);
+      assert.deepEqual(flags('4300, 9999'), [false, true]);
+    });
+    it('showLines needs an open account with at least one line', () => {
+      const withZero = build({ expandedAccounts: 'all', includeZero: 'true' });
+      assert.deepEqual(withZero.accounts.map((a) => [a.value, a.showLines]), [['1000', true], ['4300', true], ['9999', false]]);
+      assert.deepEqual(build({ expandedAccounts: 'none' }).accounts.map((a) => a.showLines), [false, false]);
+      assert.deepEqual(build({ expandedAccounts: '1000' }).accounts.map((a) => a.showLines), [true, false]);
+    });
+    it('applies search, sort and grouping, labelling the empty group with ledgerNoValue', () => {
+      const l = build({ expandedAccounts: 'all', ledgerSearch: '4300', ledgerSort: 'amount', ledgerGroupBy: 'bpartner' });
+      assert.equal(l.by, 'bpartner');
+      assert.equal(l.sort, 'amount');
+      assert.deepEqual(l.accounts[0].groups.map((g) => g.label), ['Acme', 'Sin valor']);
+    });
+    it('leaves group labels empty when not grouped and accepts includeZero as a boolean', () => {
+      const l = buildRenderLedger(rows, opening, { expandedAccounts: 'all', includeZero: true }, contract);
+      assert.equal(l.accounts.length, 3);
+      assert.equal(l.accounts[0].groups[0].label, '');
     });
   });
 });

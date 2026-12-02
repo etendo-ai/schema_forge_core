@@ -654,18 +654,26 @@ describe('server.js — groups tree render wiring (ETP-6417)', () => {
   });
 });
 
-// ETP-6513 — wiring contract: chartMeta.journal only for an entries-body contract; the null-without-
-// `expandedEntries` behavior itself is tested on buildRenderJournal in cli/test/report-grouping.test.js.
-describe('server.js — Journal entries render wiring (ETP-6513)', () => {
-  it("builds meta.journal only when contract.body === 'entries' and rows is an array", () => {
-    assert.match(SERVER_SRC, /const journal = contract\.body === 'entries' && Array\.isArray\(rows\) \? buildRenderJournal\(rows, params, contract, locale\) : null/);
+// ETP-6513 / ETP-6512 — wiring contract: chartMeta.journal only for an entries-body contract, chartMeta.ledger only
+// for a ledger-body one; the null-without-the-view's-params behavior is tested on buildRenderJournal /
+// buildRenderLedger in cli/test/report-grouping.test.js (resolveReportData is module-private).
+describe('server.js — interactive body render wiring (ETP-6513, ETP-6512)', () => {
+  it("builds meta.journal only for contract.body === 'entries' and meta.ledger only for 'ledger'", () => {
+    assert.match(SERVER_SRC, /const journal = contract\.body === 'entries' \? buildRenderJournal\(rows, params, contract, locale\) : null/);
+    assert.match(SERVER_SRC, /const ledger = contract\.body === 'ledger' \? buildRenderLedger\(rows, openingRows, params, contract, locale\) : null/);
   });
 
-  it('adds chartMeta only when the journal is non-null, so other reports and the old viewer render as before', () => {
-    assert.match(SERVER_SRC, /\.\.\.\(journal \? \{ chartMeta: \{ \.\.\.grouped\.chartMeta, journal \} \} : \{\}\)/);
+  it('returns the journal or the ledger meta, never both, and null otherwise', () => {
+    assert.match(SERVER_SRC, /if \(journal\) return \{ journal \};/);
+    assert.match(SERVER_SRC, /return ledger \? \{ ledger \} : null;/);
+  });
+
+  it('asks for the body meta only when rows is an array and adds chartMeta only when it is non-null', () => {
+    assert.match(SERVER_SRC, /const bodyMeta = Array\.isArray\(rows\) \? interactiveBodyMeta\(contract, rows, openingRows, params, locale\) : null/);
+    assert.match(SERVER_SRC, /\.\.\.\(bodyMeta \? \{ chartMeta: \{ \.\.\.grouped\.chartMeta, \.\.\.bodyMeta \} \} : \{\}\)/);
   });
 
   it('runs after the chart-tree early return and the PyG tree', () => {
-    assert.ok(SERVER_SRC.indexOf('buildRenderJournal(rows, params, contract, locale)') > SERVER_SRC.indexOf('const grouped = resolveGrouping('));
+    assert.ok(SERVER_SRC.indexOf('interactiveBodyMeta(contract, rows, openingRows, params, locale)') > SERVER_SRC.indexOf('const grouped = resolveGrouping('));
   });
 });
