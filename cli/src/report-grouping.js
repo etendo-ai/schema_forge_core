@@ -1334,7 +1334,10 @@ export function toLedgerAccounts(rows = [], openingRows = [], { includeZero = fa
 function amountTexts(n) {
   const fixed = Math.abs(n).toFixed(2);
   const [int, dec] = fixed.split('.');
-  const grouped = (sep) => int.replace(/\B(?=(\d{3})+(?!\d))/g, sep);
+  // Thousands groups from the right, without a regex (Sonar S5852).
+  const groups = [];
+  for (let end = int.length; end > 0; end -= 3) groups.unshift(int.slice(Math.max(0, end - 3), end));
+  const grouped = (sep) => groups.join(sep);
   return [String(Math.abs(n)), fixed, `${int},${dec}`, `${grouped('.')},${dec}`, `${grouped(',')}.${dec}`];
 }
 
