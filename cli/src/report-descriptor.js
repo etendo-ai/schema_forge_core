@@ -62,6 +62,8 @@ export function buildReportDescriptor(contract) {
     ...(contract.amountColumns !== undefined ? { amountColumns: contract.amountColumns } : {}),
     // ETP-6511: the dynamic view's template opt-outs (filters panel, chips, exports, auto-collapse, drill).
     ...(contract.layout !== undefined ? { layout: contract.layout } : {}),
+    // ETP-6513: the non-tree body the dynamic view renders ('entries' = the Journal list).
+    ...(contract.body !== undefined ? { body: contract.body } : {}),
   };
 }
 
