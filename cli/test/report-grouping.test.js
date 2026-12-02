@@ -26,6 +26,14 @@ import {
   buildChartAccountTree,
   buildRenderChartTree,
   hasTrialBalanceActivity,
+  sqlDateDay,
+  journalEntryKey,
+  toJournalEntries,
+  groupJournalEntries,
+  journalGroupLabel,
+  searchJournalEntries,
+  sortJournalEntries,
+  buildRenderJournal,
 } from '../src/report-grouping.js';
 
 const DIMENSION_CONTRACT = {
@@ -1461,5 +1469,156 @@ describe('Balance Sheet: result split and balance block (ETP-6083)', () => {
     assert.equal(f.balance.balanced, true);
     assert.equal(f.balanceRef.sly.balanced, true);
     assert.deepEqual(f.balanceRef.prev, { balanced: false, activo: 500, pnPasivo: 400, diff: 100 });
+  });
+});
+
+// ETP-6513 — the Journal entries list
+describe('Journal entries (ETP-6513)', () => {
+  const line = (g, day, no, dr, cr, extra = {}) => ({
+    fact_acct_group_id: g, dateacct: day, entry_no: no, amtacctdr: dr, amtacctcr: cr,
+    entry_family: 'sales', document_type: 'Invoice', documentno: `D-${g}`, bpname: '', entry_description: '', ...extra,
+  });
+  const rows = [
+    line('g1', '2026-02-10', 2, 100, 0, { bpname: 'Acme', entry_description: 'Rent' }),
+    line('g1', '2026-02-10', 2, 0, 100),
+    line('g2', '2026-01-05', 1, 50, 0, { entry_family: 'purchases' }),
+    line('g2', '2026-01-05', 1, 0, 40, { entry_family: 'purchases' }),
+    line('g3', '2026-01-05', 3, 10, 0),
+    line('g3', '2026-01-05', 3, 0, 10),
+  ];
+  const contract = { parameters: [{ name: 'entryFamily', options: [{ value: 'sales', label: { en_US: 'Sales', es_ES: 'Ventas' } }] }] };
+
+  describe('sqlDateDay', () => {
+    it('passes a yyyy-MM-dd string through', () => assert.equal(sqlDateDay('2026-03-04'), '2026-03-04'));
+    it('rounds a server-local midnight Date east of UTC to the right day', () => {
+      assert.equal(sqlDateDay(new Date('2026-01-04T23:00:00.000Z')), '2026-01-05');
+      assert.equal(sqlDateDay('2026-01-04T23:00:00.000Z'), '2026-01-05');
+    });
+    it('rounds a server-local midnight west of UTC to the right day', () => {
+      assert.equal(sqlDateDay(new Date('2026-01-05T03:00:00.000Z')), '2026-01-05');
+    });
+    it('returns empty for a missing value and the 10-char prefix for garbage', () => {
+      assert.equal(sqlDateDay(null), '');
+      assert.equal(sqlDateDay('not-a-date-at-all'), 'not-a-date');
+    });
+  });
+
+  describe('toJournalEntries', () => {
+    it('groups lines into entries by (group id, day) in first-seen order with totals', () => {
+      const es = toJournalEntries(rows);
+      assert.deepEqual(es.map((e) => e.key), ['g1|2026-02-10', 'g2|2026-01-05', 'g3|2026-01-05']);
+      assert.equal(es[0].lines.length, 2);
+      assert.equal(es[0].bpName, 'Acme');
+      assert.equal(es[0].debit, 100);
+      assert.equal(es[0].balanced, true);
+      assert.equal(es[1].balanced, false);
+    });
+    it('treats the same group on two days as two entries', () => {
+      const es = toJournalEntries([line('g', '2026-01-01', 1, 5, 5), line('g', '2026-01-02', 1, 5, 5)]);
+      assert.equal(es.length, 2);
+      assert.equal(journalEntryKey(rows[0]), 'g1|2026-02-10');
+    });
+    it('applies the balance tolerance (sub-half-cent drift is balanced)', () => {
+      assert.equal(toJournalEntries([line('g', '2026-01-01', 1, 10.001, 0), line('g', '2026-01-01', 1, 0, 10)])[0].balanced, true);
+      assert.equal(toJournalEntries([line('g', '2026-01-01', 1, 10.01, 0), line('g', '2026-01-01', 1, 0, 10)])[0].balanced, false);
+    });
+    it('returns [] for no rows', () => assert.deepEqual(toJournalEntries(), []));
+  });
+
+  describe('groupJournalEntries / journalGroupLabel', () => {
+    const es = toJournalEntries(rows);
+    it("'' gives a single group with the grand totals", () => {
+      const g = groupJournalEntries(es, '');
+      assert.equal(g.length, 1);
+      assert.equal(g[0].key, '');
+      assert.equal(g[0].debit, 160);
+    });
+    it('groups by day, month and family in first-appearance order', () => {
+      assert.deepEqual(groupJournalEntries(es, 'day').map((g) => g.key), ['2026-02-10', '2026-01-05']);
+      assert.deepEqual(groupJournalEntries(es, 'month').map((g) => g.key), ['2026-02', '2026-01']);
+      assert.deepEqual(groupJournalEntries(es, 'family').map((g) => g.key), ['sales', 'purchases']);
+      assert.equal(groupJournalEntries(es, 'day')[1].entries.length, 2);
+    });
+    it('labels family from the contract option, falling back to the key', () => {
+      assert.equal(journalGroupLabel('family', 'sales', contract, 'es_ES'), 'Ventas');
+      assert.equal(journalGroupLabel('family', 'other', contract), 'other');
+    });
+    it('labels a month with its long name and a day numerically, never shifted by timezone', () => {
+      assert.match(journalGroupLabel('month', '2026-01', {}, 'en_US'), /January\s+2026/);
+      assert.match(journalGroupLabel('month', '2026-03', {}, 'es_ES'), /marzo/i);
+      assert.equal(journalGroupLabel('day', '2026-01-05', {}, 'en_US'), '01/05/2026');
+      assert.equal(journalGroupLabel('day', 'weird', {}), 'weird');
+    });
+  });
+
+  describe('searchJournalEntries', () => {
+    const es = toJournalEntries(rows);
+    it('returns everything for blank text', () => assert.equal(searchJournalEntries(es, '  ').length, 3));
+    it('matches contact, description, document number case-insensitively', () => {
+      assert.deepEqual(searchJournalEntries(es, 'acme').map((e) => e.key), ['g1|2026-02-10']);
+      assert.deepEqual(searchJournalEntries(es, 'RENT').map((e) => e.key), ['g1|2026-02-10']);
+      assert.deepEqual(searchJournalEntries(es, 'D-g2').map((e) => e.key), ['g2|2026-01-05']);
+    });
+    it('matches an amount plain, comma-decimal and as the caller formats it', () => {
+      assert.equal(searchJournalEntries(es, '100.00').length, 1);
+      assert.equal(searchJournalEntries(es, '50,00').length, 1);
+      assert.equal(searchJournalEntries(es, '100 eur', (n) => `${n} EUR`).length, 1);
+    });
+    it('returns [] on no match', () => assert.deepEqual(searchJournalEntries(es, 'zzz'), []));
+  });
+
+  describe('sortJournalEntries', () => {
+    const es = toJournalEntries(rows);
+    it('sorts by date then number, ascending and descending', () => {
+      assert.deepEqual(sortJournalEntries(es, 'date').map((e) => e.entryNo), [1, 3, 2]);
+      assert.deepEqual(sortJournalEntries(es, 'date', 'desc').map((e) => e.entryNo), [2, 3, 1]);
+    });
+    it('sorts by entry number, nulls last', () => {
+      const withNull = [...es, { ...es[0], key: 'x', entryNo: null }];
+      assert.deepEqual(sortJournalEntries(withNull, 'entry').map((e) => e.entryNo), [1, 2, 3, null]);
+      assert.deepEqual(sortJournalEntries(es, 'entry', 'desc').map((e) => e.entryNo), [3, 2, 1]);
+    });
+    it('is stable for ties and does not mutate its input', () => {
+      const a = { date: '2026-01-01', entryNo: 1, key: 'a' };
+      const b = { date: '2026-01-01', entryNo: 1, key: 'b' };
+      const input = [b, a];
+      assert.deepEqual(sortJournalEntries(input, 'date').map((e) => e.key), ['b', 'a']);
+      assert.deepEqual(sortJournalEntries(input, 'date', 'desc').map((e) => e.key), ['b', 'a']);
+      assert.deepEqual(input.map((e) => e.key), ['b', 'a']);
+    });
+  });
+
+  describe('buildRenderJournal', () => {
+    it('is null without expandedEntries (old viewer)', () => {
+      assert.equal(buildRenderJournal(rows, {}, contract), null);
+      assert.equal(buildRenderJournal(rows, { expandedEntries: '' }, contract), null);
+    });
+    it("'all' opens every entry, 'none' none, a key list only those", () => {
+      const flags = (v) => buildRenderJournal(rows, { expandedEntries: v }, contract).groups[0].entries.map((e) => e.expanded);
+      assert.deepEqual(flags('all'), [true, true, true]);
+      assert.deepEqual(flags('none'), [false, false, false]);
+      assert.deepEqual(flags('g1|2026-02-10, g3|2026-01-05'), [false, true, true]);
+    });
+    it('reports totals including the unbalanced count', () => {
+      const j = buildRenderJournal(rows, { expandedEntries: 'all' }, contract);
+      assert.deepEqual(j.totals, { debit: 160, credit: 150, entries: 3, unbalanced: 1 });
+      assert.equal(j.by, '');
+    });
+    it('entryKeys restricts the list; an empty-match key restricts to nothing', () => {
+      const j = buildRenderJournal(rows, { expandedEntries: 'all', entryKeys: 'g2|2026-01-05' }, contract);
+      assert.equal(j.totals.entries, 1);
+      assert.equal(j.totals.unbalanced, 1);
+      const none = buildRenderJournal(rows, { expandedEntries: 'all', entryKeys: 'none' }, contract);
+      assert.equal(none.totals.entries, 0);
+      assert.deepEqual(none.groups, []);
+    });
+    it('applies entrySort (with :desc) and entryGroupBy, ignoring unknown values', () => {
+      const j = buildRenderJournal(rows, { expandedEntries: 'all', entrySort: 'entry:desc', entryGroupBy: 'family' }, contract, 'es_ES');
+      assert.equal(j.by, 'family');
+      assert.deepEqual(j.groups.map((g) => g.label), ['sales', 'purchases'].map((k) => (k === 'sales' ? 'Ventas' : k)));
+      const bad = buildRenderJournal(rows, { expandedEntries: 'all', entrySort: 'bogus', entryGroupBy: 'bogus' }, contract);
+      assert.equal(bad.by, '');
+      assert.deepEqual(bad.groups[0].entries.map((e) => e.entryNo), [1, 3, 2]);
+    });
   });
 });
