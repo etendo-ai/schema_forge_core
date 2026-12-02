@@ -231,7 +231,7 @@ describe('walkFiles', () => {
       put('src/NewFeature.jsx', '// untracked, not ignored\n');
       put('dist-e2e/assets/Paywall-abc123.js', '// local build output\n');
       put('modules/copy/src/Module.jsx', '// a module copy without its own .git\n');
-      const git = (...args) => spawnSync('git', args, { cwd: repo, encoding: 'utf8' });
+      const git = (...args) => spawnSync('git', args, { cwd: repo, encoding: 'utf8' }); // NOSONAR: test-only git in a temp repo
       assert.equal(git('init', '-q').status, 0, 'git init');
       writeFileSync(join(repo, '.gitignore'), 'dist-e2e/\nmodules/\n');
       assert.equal(git('add', '.gitignore', 'src/Paywall.jsx').status, 0, 'git add');

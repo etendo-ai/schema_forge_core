@@ -417,9 +417,10 @@ function isScannableFile(entry, extensions) {
 export function versionedFiles(root) {
   // A root its enclosing repo ignores (a module copy without its own .git under etendo_core's
   // `/modules/*`) would list nothing and score 0: walk it as if there were no repo.
-  const ignored = spawnSync('git', ['check-ignore', '-q', '.'], { cwd: root });
+  // Sonar S4036 reviewed: fixed `git` binary and constant arguments on a developer/CI CLI, no external input.
+  const ignored = spawnSync('git', ['check-ignore', '-q', '.'], { cwd: root }); // NOSONAR
   if (!ignored.error && ignored.status === 0) return null;
-  const result = spawnSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], {
+  const result = spawnSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], { // NOSONAR
     cwd: root, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024,
   });
   if (result.error || result.status !== 0) return null;
