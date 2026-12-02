@@ -27,7 +27,7 @@ import { fileURLToPath } from 'node:url';
 import { registerReportHelpers, computeDocumentQrDataUrl, buildJsreportHelpersString } from '../../cli/src/report-html-helpers.js';
 import { listReportDescriptors } from '../../cli/src/report-descriptor.js';
 import { pickLabel, pickUiStrings, buildContractLabels } from '../../cli/src/report-i18n.js';
-import { resolveGrouping, buildNestedGroups, buildRenderAccountTree, buildRenderChartTree } from '../../cli/src/report-grouping.js';
+import { resolveGrouping, buildNestedGroups, buildRenderAccountTree, buildRenderChartTree, buildRenderJournal } from '../../cli/src/report-grouping.js';
 import { applyPlaceholders } from '../../cli/src/report-sql.js';
 import { filterAndTransformParams } from '../../cli/src/report-filters.js';
 import { hydrateDocumentBranding, resolveCompanyLogoDataUrl } from '../../cli/src/report-branding.js';
@@ -367,7 +367,10 @@ function resolveReportData(result, params, locale) {
   }
 
   const grouped = resolveGrouping(contract, params, rows, locale);
-  return { ...grouped, openingRows };
+  // ETP-6513: the Journal list as the interactive view shows it (order, search, expansion, grouping),
+  // in `meta.journal`. Null without `expandedEntries` (the old viewer): the export renders as before.
+  const journal = contract.body === 'entries' && Array.isArray(rows) ? buildRenderJournal(rows, params, contract, locale) : null;
+  return { ...grouped, openingRows, ...(journal ? { chartMeta: { ...grouped.chartMeta, journal } } : {}) };
 }
 
 /**

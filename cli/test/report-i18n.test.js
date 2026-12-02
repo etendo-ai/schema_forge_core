@@ -1,6 +1,7 @@
 // @covers cli/src/report-i18n.js
 import { describe, it } from 'node:test';
 import { strict as assert } from 'node:assert';
+import { createReportHelpers } from '../src/report-html-helpers.js';
 
 // Exercises the REAL shared module. These three symbols lived only inside the
 // functional repo's Vite dev plugin, so the production report-server rendered
@@ -11,6 +12,7 @@ import { strict as assert } from 'node:assert';
 import {
   REPORT_UI_STRINGS,
   DOC_TYPE_LABEL_OVERRIDES,
+  docTypeLabel,
   pickLabel,
   pickUiStrings,
   buildContractLabels,
@@ -24,7 +26,7 @@ import {
  */
 const UI_KEYS = [
   'records', 'total', 'totals', 'filters', 'generatedBy', 'generatedOn',
-  'printedOn', 'page', 'initialBalance', 'subtotal', 'yes', 'no',
+  'printedOn', 'page', 'initialBalance', 'subtotal', 'unbalanced', 'yes', 'no',
 ];
 
 describe('REPORT_UI_STRINGS', () => {
@@ -204,6 +206,38 @@ describe('DOC_TYPE_LABEL_OVERRIDES (ETP-5273)', () => {
   it('never uses a comma in a label (CSV quoting is not exercised by the report templates)', () => {
     for (const dict of Object.values(DOC_TYPE_LABEL_OVERRIDES)) {
       for (const v of Object.values(dict)) assert.doesNotMatch(v, /,/);
+    }
+  });
+});
+
+describe('docTypeLabel (ETP-6513)', () => {
+  it('prefers the return label for a returned shipment or receipt', () => {
+    assert.equal(docTypeLabel('MMS', 'Y', 'Goods Shipment', 'en_US'), 'Customer Return');
+    assert.equal(docTypeLabel('MMR', 'Y', 'x', 'es_ES'), 'Devolución a proveedor');
+  });
+  it('uses the per-docbasetype override otherwise (including a non-return MMR)', () => {
+    assert.equal(docTypeLabel('ARI', 'N', 'AR Invoice', 'es_ES'), 'Factura de Venta');
+    assert.equal(docTypeLabel('MMR', 'N', 'x', 'en_US'), 'Goods Receipt');
+  });
+  it('falls back to the translated name when no override exists', () => {
+    assert.equal(docTypeLabel('XYZ', null, 'Whatever', 'en_US'), 'Whatever');
+    assert.equal(docTypeLabel('ARI', 'Y', 'Whatever', 'en_US'), 'Sales Invoice');
+  });
+  it('an unknown locale falls back to en_US', () => {
+    assert.equal(docTypeLabel('ARI', 'N', 'x', 'fr_FR'), 'Sales Invoice');
+    assert.equal(docTypeLabel('MMS', 'Y', 'x', 'fr_FR'), 'Customer Return');
+  });
+});
+
+describe('docTypeLabel parity with the export helper translateDocType (ETP-6513)', () => {
+  it('prints the same label as the helper the templates use, for every override, return and locale', () => {
+    const { translateDocType } = createReportHelpers();
+    for (const locale of ['en_US', 'es_ES', 'fr_FR']) {
+      for (const base of [...Object.keys(DOC_TYPE_LABEL_OVERRIDES.en_US), 'XYZ']) {
+        for (const ret of ['Y', 'N', null]) {
+          assert.equal(docTypeLabel(base, ret, 'T', locale), translateDocType(base, ret, 'T', locale), `${base}/${ret}/${locale}`);
+        }
+      }
     }
   });
 });

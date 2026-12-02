@@ -629,3 +629,19 @@ describe('server.js — chart tree render wiring (ETP-6084)', () => {
     assert.match(SERVER_SRC, /neoMeta: chartMeta \? \{ \.\.\.neoMeta, \.\.\.chartMeta \} : neoMeta/);
   });
 });
+
+// ETP-6513 — wiring contract: chartMeta.journal only for an entries-body contract; the null-without-
+// `expandedEntries` behavior itself is tested on buildRenderJournal in cli/test/report-grouping.test.js.
+describe('server.js — Journal entries render wiring (ETP-6513)', () => {
+  it("builds meta.journal only when contract.body === 'entries' and rows is an array", () => {
+    assert.match(SERVER_SRC, /const journal = contract\.body === 'entries' && Array\.isArray\(rows\) \? buildRenderJournal\(rows, params, contract, locale\) : null/);
+  });
+
+  it('adds chartMeta only when the journal is non-null, so other reports and the old viewer render as before', () => {
+    assert.match(SERVER_SRC, /\.\.\.\(journal \? \{ chartMeta: \{ \.\.\.grouped\.chartMeta, journal \} \} : \{\}\)/);
+  });
+
+  it('runs after the chart-tree early return and the PyG tree', () => {
+    assert.ok(SERVER_SRC.indexOf('buildRenderJournal(rows, params, contract, locale)') > SERVER_SRC.indexOf('const grouped = resolveGrouping('));
+  });
+});

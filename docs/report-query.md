@@ -49,6 +49,23 @@ Hidden report parameter, a comma-joined string of expanded tree row ids. Absent 
 
 Functional reference for the first consumer: `docs/generated-custom-windows/profit-loss.md` in `etendo_schema_forge`.
 
+## Entry list body (`body: 'entries'`, ETP-6513)
+
+A contract with `"body": "entries"` is a journal-style list (one row per line, folded into entries by `fact_acct_group_id` + day). `buildReportDescriptor` forwards `body` when declared. On `/render`, `resolveReportData` (both engines) adds `meta.journal = buildRenderJournal(rows, params, contract, locale)` when `expandedEntries` is sent; otherwise nothing changes.
+
+Hidden parameters read by `buildRenderJournal` (`cli/src/report-grouping.js`):
+
+- `expandedEntries`: `'all'` (`JOURNAL_EXPAND_ALL`), `'none'` (`JOURNAL_EXPAND_NONE`) or comma-joined entry keys. Absent or blank: no `meta.journal`.
+- `entryKeys`: comma-joined keys to keep (`'none'` keeps nothing). Absent or blank: every entry.
+- `entrySort`: `date` or `entry`, optional `:desc`. Default `date` ascending. The sort is stable.
+- `entryGroupBy`: one of `JOURNAL_GROUPINGS` (`''`, `day`, `month`, `family`).
+
+Shape: `{ by, groups: [{ key, label, entries, debit, credit }], totals: { debit, credit, entries, unbalanced } }`. Each entry: `key, factAcctGroupId, date, entryNo, documentType, docBaseType, isReturn, documentNo, family, bpName, description, lines, debit, credit, balanced, open`. Group labels come from `journalGroupLabel` (the contract's `entryFamily` option label for `family`; `Intl` in UTC for `day` / `month`). The UI string `unbalanced` is in `REPORT_UI_STRINGS`.
+
+`docTypeLabel(docbasetype, isreturn, translatedName, locale)` (`cli/src/report-i18n.js`) is the document-type label the reports print (return variants of MMR/MMS first, then `DOC_TYPE_LABEL_OVERRIDES`, else the translated name). The jsreport helper `translateDocType` keeps its own copy because it is stringified into the container; change both.
+
+Functional reference: `docs/generated-custom-windows/report-journal-entries.md` in `etendo_schema_forge`.
+
 ## Columns by period (ETP-6239)
 
 **Compatibility: without `periods`, nothing changes.** `runReportSql`, `handleReportQuery`, the render and every response are exactly what they were; the new code only runs when the request carries `periods` AND the contract declares the period query. A contract without `sql.periodQuery` / `sql.splitPeriodQuery` ignores `periods`. That is what lets this ship to core `main` alone, ahead of the functional change that sends it (the report-server runs core `main`).
