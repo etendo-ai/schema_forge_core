@@ -27,7 +27,7 @@ import { fileURLToPath } from 'node:url';
 import { registerReportHelpers, computeDocumentQrDataUrl, buildJsreportHelpersString } from '../../cli/src/report-html-helpers.js';
 import { listReportDescriptors } from '../../cli/src/report-descriptor.js';
 import { pickLabel, pickUiStrings, buildContractLabels } from '../../cli/src/report-i18n.js';
-import { resolveGrouping, buildNestedGroups, buildRenderAccountTree, buildRenderChartTree, buildRenderJournal } from '../../cli/src/report-grouping.js';
+import { resolveGrouping, buildNestedGroups, buildRenderAccountTree, buildRenderChartTree, buildRenderJournal, buildRenderLedger } from '../../cli/src/report-grouping.js';
 import { applyPlaceholders } from '../../cli/src/report-sql.js';
 import { filterAndTransformParams } from '../../cli/src/report-filters.js';
 import { hydrateDocumentBranding, resolveCompanyLogoDataUrl } from '../../cli/src/report-branding.js';
@@ -377,10 +377,21 @@ function resolveReportData(result, params, locale) {
   }
 
   const grouped = resolveGrouping(contract, params, rows, locale);
-  // ETP-6513: the Journal list as the interactive view shows it (order, search, expansion, grouping),
-  // in `meta.journal`. Null without `expandedEntries` (the old viewer): the export renders as before.
-  const journal = contract.body === 'entries' && Array.isArray(rows) ? buildRenderJournal(rows, params, contract, locale) : null;
-  return { ...grouped, openingRows, ...(journal ? { chartMeta: { ...grouped.chartMeta, journal } } : {}) };
+  const bodyMeta = Array.isArray(rows) ? interactiveBodyMeta(contract, rows, openingRows, params, locale) : null;
+  return { ...grouped, openingRows, ...(bodyMeta ? { chartMeta: { ...grouped.chartMeta, ...bodyMeta } } : {}) };
+}
+
+/**
+ * A non-tree body's list as the interactive view shows it (order, search, expansion, grouping), or null
+ * for the old viewer, which does not send the view's params, so its export renders exactly as before:
+ * - ETP-6513 Journal (`body: 'entries'`): `{ journal }`, when `expandedEntries` is sent;
+ * - ETP-6512 General Ledger (`body: 'ledger'`): `{ ledger }`, when `expandedAccounts` is sent.
+ */
+function interactiveBodyMeta(contract, rows, openingRows, params, locale) {
+  const journal = contract.body === 'entries' ? buildRenderJournal(rows, params, contract, locale) : null;
+  if (journal) return { journal };
+  const ledger = contract.body === 'ledger' ? buildRenderLedger(rows, openingRows, params, contract, locale) : null;
+  return ledger ? { ledger } : null;
 }
 
 /**
