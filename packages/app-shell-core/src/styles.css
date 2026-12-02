@@ -363,6 +363,8 @@ input:-webkit-autofill:focus {
     --status-info-border: #BFDBFE;
     --status-caution-bg: #FFE8E1;
     --status-caution-fg: #B82E00;
+    --status-blue-bg: #EBEFFF;
+    --status-blue-fg: #2B48BC;
     --status-destructive-bg: #FEF0F4;
     --status-destructive-fg: #D50B3E;
     --status-neutral-bg: #F5F7F9;
@@ -449,6 +451,8 @@ input:-webkit-autofill:focus {
     --status-info-border: #2563EB;
     --status-caution-bg: #4A1D0A;
     --status-caution-fg: #FDBA8C;
+    --status-blue-bg: #1E2A5E;
+    --status-blue-fg: #C7D2FE;
     --status-destructive-bg: #4C0519;
     --status-destructive-fg: #FECDD3;
     --status-neutral-bg: #1F2937;
@@ -504,5 +508,6 @@ input:-webkit-autofill:focus {
   .status-tag--warning     { background: var(--status-warning-bg);     color: var(--status-warning-fg); }
   .status-tag--destructive { background: var(--status-destructive-bg); color: var(--status-destructive-fg); }
   .status-tag--caution     { background: var(--status-caution-bg);     color: var(--status-caution-fg); }
+  .status-tag--blue        { background: var(--status-blue-bg);        color: var(--status-blue-fg); }
   .status-tag--neutral     { background: var(--status-neutral-bg);     color: var(--status-neutral-fg); }
 }
