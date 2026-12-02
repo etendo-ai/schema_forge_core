@@ -1,3 +1,4 @@
+// @covers cli/src/flag-debt.js
 import { describe, it, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
@@ -205,6 +206,42 @@ describe('walkFiles', () => {
     const found = [...walkFiles(root, { skipPaths: [join(root, 'modules/backend')] })];
     assert.ok(found.includes('app/routes.jsx'));
     rmSync(join(root, 'modules'), { recursive: true, force: true });
+  });
+
+  it('outside any git work tree, walks every file (the fallback)', () => {
+    const plain = mkdtempSync(join(tmpdir(), 'flag-debt-plain-'));
+    try {
+      mkdirSync(join(plain, 'dist-e2e'), { recursive: true });
+      writeFileSync(join(plain, 'dist-e2e/Bundle.js'), '// no repo: nothing is ignored\n');
+      assert.deepEqual([...walkFiles(plain)].map(f => f.split('\\').join('/')), ['dist-e2e/Bundle.js']);
+    } finally {
+      rmSync(plain, { recursive: true, force: true });
+    }
+  });
+
+  it('inside a git work tree, skips files git ignores but keeps untracked ones it would version', () => {
+    const repo = mkdtempSync(join(tmpdir(), 'flag-debt-git-'));
+    try {
+      const put = (relative, content) => {
+        mkdirSync(join(repo, relative, '..'), { recursive: true });
+        writeFileSync(join(repo, relative), content);
+      };
+      put('.gitignore', 'dist-e2e/\n');
+      put('src/Paywall.jsx', '// tracked\n');
+      put('src/NewFeature.jsx', '// untracked, not ignored\n');
+      put('dist-e2e/assets/Paywall-abc123.js', '// local build output\n');
+      put('modules/copy/src/Module.jsx', '// a module copy without its own .git\n');
+      const git = (...args) => spawnSync('git', args, { cwd: repo, encoding: 'utf8' }); // NOSONAR: test-only git in a temp repo
+      assert.equal(git('init', '-q').status, 0, 'git init');
+      writeFileSync(join(repo, '.gitignore'), 'dist-e2e/\nmodules/\n');
+      assert.equal(git('add', '.gitignore', 'src/Paywall.jsx').status, 0, 'git add');
+      const found = [...walkFiles(repo)].map(f => f.split('\\').join('/')).sort();
+      assert.deepEqual(found, ['src/NewFeature.jsx', 'src/Paywall.jsx']);
+      const ignoredRoot = [...walkFiles(join(repo, 'modules/copy'))].map(f => f.split('\\').join('/'));
+      assert.deepEqual(ignoredRoot, ['src/Module.jsx'], 'a root its repo ignores is walked in full, never scored 0');
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
   });
 });
 
