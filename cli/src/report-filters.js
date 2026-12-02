@@ -63,7 +63,9 @@ export function filterAndTransformParams(params, contract, locale = 'en_US') {
       // since `!undefined?.hidden` is `true` — an unrecognized param
       // defaulted to "shown" instead of "not applicable here".
       const paramDef = contract.parameters?.find((p) => p.name === k);
-      if (!((paramDef && !paramDef.hidden) || k === 'orgId')) return false;
+      // `showInSummary` (ETP-6417): a hidden control that is still part of what the report says about itself (the Stock report's
+      // comparison date, driven by the compare select, never a field of its own) prints like a filter.
+      if (!((paramDef && (!paramDef.hidden || paramDef.showInSummary)) || k === 'orgId')) return false;
       // A section flagged `excludeFromSummary` (ETP-5128, report-journal-entries'
       // own "Options" toggles — regular/closing/opening/divide-up/description) is
       // operational rendering config, not a real business filter the user chose
@@ -87,7 +89,8 @@ export function filterAndTransformParams(params, contract, locale = 'en_US') {
         // groupBy stores the dimension's own key ('bpartner', 'product') — resolve
         // it to that dimension parameter's human label.
         const dimParam = (contract.parameters || []).find((p) => p.groupByValue === v);
-        displayValue = pickLabel(dimParam?.label, locale, v);
+        // `noneLabel` (ETP-6417): the report's "no grouping" choice has no dimension to name it ("Sin agrupar", not "none").
+        displayValue = pickLabel(dimParam?.label ?? (v === 'none' ? paramDef?.noneLabel : undefined), locale, v);
       } else if (paramDef?.options) {
         // Any select with a literal `options` list stores the raw option value
         // ('S', 'acct', 'B'…). Resolve it to the human label so the filter reads
@@ -106,12 +109,13 @@ export function filterAndTransformParams(params, contract, locale = 'en_US') {
         displayValue = displayValue.split(' | ').filter(Boolean).join(', ');
       }
 
-      // Format date values from ISO (YYYY-MM-DD) to DD/MM/YYYY
+      // Format date values from ISO (YYYY-MM-DD) to DD/MM/YYYY (MM/DD/YYYY in en_US for a contract that declares `localeDates`,
+      // so every date the report prints, headers included, is in the one order of the language: ETP-6417).
       if (paramDef?.type === 'date' && /^\d{4}-\d{2}-\d{2}$/.test(displayValue)) {
         const [y, m, d] = displayValue.split('-');
-        displayValue = `${d}/${m}/${y}`;
+        displayValue = contract.localeDates && locale === 'en_US' ? `${m}/${d}/${y}` : `${d}/${m}/${y}`;
       }
 
-      return { label: pickLabel(paramDef?.label, locale, k), value: displayValue };
+      return { label: pickLabel(paramDef?.summaryLabel ?? paramDef?.label, locale, k), value: displayValue };
     });
 }

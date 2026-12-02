@@ -133,6 +133,21 @@ describe('buildJsreportHelpersString', () => {
     assert.equal(formatCurrency(1355.2), '1.355,20');
   });
 
+  // ETP-6417 — the deployed report server registers THESE helpers (core's copy): a template that calls a helper only the
+  // functional copy has is a "Missing helper" 500 in staging and production that dev never shows.
+  it('formatPercent1: one decimal with the baked-in separators, Intl-free in the jsreport string, same as the live helper', () => {
+    const built = buildJsreportHelpersString(DOCUMENT_HELPERS_SRC, undefined, { thousandsSeparator: '.', decimalSeparator: ',' });
+    const groupSrc = extractFunctionSource(built, '__groupEsEs');
+    const fnSource = extractFunctionSource(built, 'formatPercent1');
+    assert.doesNotMatch(fnSource, /Intl/);
+    const emitted = new Function(`${groupSrc}\n${fnSource}; return formatPercent1;`)();
+    const live = createReportHelpers().formatPercent1;
+    for (const [value, text] of [[12.54, '12,5'], [1234.56, '1.234,6'], [-0.04, '0,0'], [-3, '-3,0'], [null, '']]) {
+      assert.equal(emitted(value), text, String(value));
+      assert.equal(live(value), text, `live ${String(value)}`);
+    }
+  });
+
   it('keeps the report-specific qrCode helper for a document-type report', () => {
     const built = buildJsreportHelpersString(DOCUMENT_HELPERS_SRC);
     assert.match(built, /function qrCode\(/);
@@ -301,7 +316,7 @@ describe('buildJsreportHelpersString — behavioural parity between the emitted 
   // container's Node/ICU build mis-groups es-ES — covered by the suite above.
   const live = createReportHelpers();
   const PARITY_NAMES = LIVE_HELPER_NAMES.filter(
-    (n) => !['formatCurrency', 'formatNumber', 'isGroupBreak', 'resetGroupTracking'].includes(n),
+    (n) => !['formatCurrency', 'formatPercent1', 'formatNumber', 'isGroupBreak', 'resetGroupTracking'].includes(n),
   );
   const emitted = evalBuiltHelpers(buildJsreportHelpersString(), PARITY_NAMES);
 

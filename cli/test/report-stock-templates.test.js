@@ -1,0 +1,97 @@
+// @covers cli/src/report-html-helpers.js
+// @covers cli/src/report-groups.js
+/**
+ * ETP-6417 — the Stock report's templates, compiled with the helpers the DEPLOYED report server registers (core's
+ * `registerReportHelpers`, never the functional repo's copy) and fed by core's own `buildRenderGroupsTree`. A helper only the
+ * other copy has throws "Missing helper" here, in core CI, instead of as a 500 in staging. The templates live in the functional
+ * repo (`artifacts/`): the sibling checkout, or `SCHEMA_FORGE_ARTIFACTS`; without either the suite says so and skips.
+ */
+import { describe, it } from 'node:test';
+import { strict as assert } from 'node:assert';
+import { existsSync, readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { resolve } from 'node:path';
+
+import { registerReportHelpers } from '../src/report-html-helpers.js';
+import { buildRenderGroupsTree } from '../src/report-groups.js';
+import { buildContractLabels } from '../src/report-i18n.js';
+
+const ARTIFACTS = process.env.SCHEMA_FORGE_ARTIFACTS || resolve(import.meta.dirname, '../../../schema_forge/artifacts');
+const HAVE = existsSync(resolve(ARTIFACTS, 'inventory-stock-report/template-groups.hbs'));
+const Handlebars = createRequire(import.meta.url)('handlebars');
+
+const read = (rel) => readFileSync(resolve(ARTIFACTS, rel), 'utf8');
+const BRANDING = existsSync(resolve(ARTIFACTS, '../templates/reports/document-branding.hbs')) ? read('../templates/reports/document-branding.hbs') : '';
+const compile = (rel) => {
+  const hb = Handlebars.create();
+  registerReportHelpers(hb, '');
+  return hb.compile(read(rel).replace(/\{\{>\s*document-branding\s*\}\}/g, BRANDING));
+};
+
+const leaf = (warehouse, category, product, extra = {}) => ({
+  warehouse_id: `w-${warehouse}`, warehouse_name: warehouse, category_id: `c-${category}`, category_name: category,
+  product_id: `p-${product}`, product_value: `SK-${product}`, product_name: product, uom: 'Unit',
+  qty: 10, unit_cost: 2, value: 20, qty_ref: 6, unit_cost_ref: 2, value_ref: 12, currency: 'EUR', ...extra,
+});
+const ROWS = [leaf('Alpha', 'Drinks', 'Water'), leaf('Alpha', 'Food', 'Cheese', { qty: 0, value: 0 }), leaf('Beta', 'Drinks', 'Water', { qty_ref: 0, value_ref: 0 })];
+const contract = JSON.parse(HAVE ? read('inventory-stock-report/report-contract.json') : '{}');
+const params = { dateTo: '2026-12-01', compareDate: '2026-10-31', groupBy: 'warehouse', thenBy: 'category', measure: 'both' };
+
+function metaFor(over = {}) {
+  const p = { ...params, ...over };
+  // No compared date, no compared columns: the leaves then carry no reference either (the build infers a comparison from them).
+  const leaves = p.compareDate ? ROWS : ROWS.map(({ qty_ref, unit_cost_ref, value_ref, ...rest }) => rest);
+  const { rows, meta } = buildRenderGroupsTree(leaves, p, contract, 'es_ES');
+  return { rows, data: { css: '', meta: { title: 'Stock', filters: [], params: p, locale: 'es_ES', labels: buildContractLabels(contract, 'es_ES'), isInteractive: false, ...meta }, rows } };
+}
+
+describe('Stock templates render with the helpers the deployed report server registers (ETP-6417)', { skip: !HAVE && 'the functional repo artifacts are not next to this checkout (set SCHEMA_FORGE_ARTIFACTS)' }, () => {
+  for (const measure of ['both', 'units', 'value']) {
+    it(`template-groups.hbs (PDF/HTML) with a comparison, measure ${measure}: no missing helper, cards, one-decimal %`, () => {
+      const html = compile('inventory-stock-report/template-groups.hbs')(metaFor({ measure }).data);
+      assert.match(html, /<div class="kpi-label">Valor del stock<\/div>/);
+      assert.match(html, /\d+,\d %/); // formatPercent1: one decimal
+      assert.doesNotMatch(html, /undefined|\[object/);
+    });
+  }
+
+  it('template-groups.hbs without a comparison renders too', () => {
+    const html = compile('inventory-stock-report/template-groups.hbs')(metaFor({ compareDate: '' }).data);
+    assert.match(html, /Coste medio/);
+  });
+
+  it('the CSV and Excel groups templates render with a comparison, per measure', () => {
+    for (const measure of ['both', 'units', 'value']) {
+      const { data } = metaFor({ measure });
+      const csv = compile('inventory-stock-report/template-groups-csv.hbs')(data);
+      assert.match(csv.split('\n')[0], /^Grupo,Profundidad,Tipo,Código,Nombre,/);
+      assert.ok(csv.trim().split('\n').length >= 3);
+      const xlsx = compile('inventory-stock-report/template-groups-excel.hbs')(data);
+      assert.match(xlsx, /<th>Grupo<\/th>/);
+      assert.doesNotMatch(xlsx, /NaN/);
+    }
+  });
+
+  it('the movements and document drill templates render their rows', () => {
+    const labels = { movement_date: 'Fecha', doc_type_name: 'Tipo', document_no: 'Documento', bpartner_name: 'Tercero', warehouse_name: 'Almacén', qty_in: 'Entrada', qty_out: 'Salida', running_qty: 'Saldo', unit_cost: 'Coste', document_date: 'Fecha', product_value: 'Referencia', product_name: 'Producto', qty: 'Cantidad' };
+    for (const artifact of ['inventory-stock-movements', 'inventory-stock-document']) {
+      const rows = JSON.parse(read(`${artifact}/mock-data.json`));
+      const html = compile(`${artifact}/template.hbs`)({ css: '', meta: { title: 'T', filters: [], labels }, rows });
+      assert.doesNotMatch(html, /NaN|undefined/);
+      assert.ok((html.match(/<tr>/g) || []).length >= rows.length + 1, artifact);
+    }
+  });
+
+  it('every helper a Stock template calls is registered by core', () => {
+    const hb = Handlebars.create();
+    const registered = new Set(Object.keys(registerReportHelpers(hb, '')));
+    const builtins = new Set(['if', 'unless', 'each', 'with', 'lookup', 'else', 'log']);
+    for (const rel of ['inventory-stock-report/template-groups.hbs', 'inventory-stock-report/template-groups-csv.hbs', 'inventory-stock-report/template-groups-excel.hbs', 'inventory-stock-movements/template.hbs', 'inventory-stock-document/template.hbs']) {
+      const src = read(rel).replace(/\{\{!--[\s\S]*?--\}\}/g, '');
+      const calls = new Set();
+      for (const m of src.matchAll(/\(\s*([A-Za-z_]\w*)(?=[\s)])/g)) calls.add(m[1]);
+      for (const m of src.matchAll(/\{\{\{?\s*([A-Za-z_]\w*)\s+[^}]/g)) calls.add(m[1]);
+      for (const name of calls) assert.ok(registered.has(name) || builtins.has(name), `${rel} calls ${name}, which core does not register`);
+    }
+  });
+});

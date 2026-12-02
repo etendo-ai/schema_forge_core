@@ -32,7 +32,8 @@ import { applyPlaceholders } from '../../cli/src/report-sql.js';
 import { filterAndTransformParams } from '../../cli/src/report-filters.js';
 import { hydrateDocumentBranding, resolveCompanyLogoDataUrl } from '../../cli/src/report-branding.js';
 import { resolveReportSession, reportAuthErrorBody, assertReportOrgAccess, assertReportAccess } from '../../cli/src/report-auth.js';
-import { handleReportQuery, runReportSql, isChartTreeRender } from '../../cli/src/report-query.js';
+import { handleReportQuery, runReportSql, isChartTreeRender, isGroupsTreeRender, reportAccessId, invalidDateParam } from '../../cli/src/report-query.js';
+import { buildRenderGroupsTree, groupsTemplateFile } from '../../cli/src/report-groups.js';
 import { getSharedPool, withReportClient, closeSharedPool, abortOnClose, getRenderStatementTimeoutMs, ReportTimeoutError } from '../../cli/src/report-db.js';
 import { buildPeriodMeta, normalizeCompareMode, maxPeriodBucketsFor } from '../../cli/src/report-periods.js';
 
@@ -150,8 +151,9 @@ async function fetchReportData(reportId, { limit, session, params = {}, locale, 
   const contractPath = join(ARTIFACTS_DIR, reportId, 'report-contract.json');
   const contract = JSON.parse(readFileSync(contractPath, 'utf8'));
 
-  // NEO API path
-  if (contract.neo?.endpoint) {
+  // NEO API path. ETP-6417: the interactive view's grouped export (`tree: 'groups'` + its expanded nodes) reads the
+  // contract's SQL instead, so the dynamic export equals the screen; the old viewer keeps this path untouched.
+  if (contract.neo?.endpoint && !isGroupsTreeRender(contract, params)) {
     const neoUrl = `${ETENDO_URL}${contract.neo.endpoint}`;
     const neoBody = { ...contract.neo.body, ...params };
     const neoRes = await fetch(neoUrl, {
@@ -231,7 +233,8 @@ async function fetchReportData(reportId, { limit, session, params = {}, locale, 
 
   sql = injectDateFilters(contract, params, sql);
 
-  sql = applyLimitToSql(limit, sql);
+  // A row cap would drop leaves of a grouped tree: the render statement timeout is its only bound.
+  if (!isGroupsTreeRender(contract, params)) sql = applyLimitToSql(limit, sql);
 
   // Same client the main query was scoped to — the secondary queries below must
   // not resolve it independently, or they could annotate one client's rows with
@@ -357,6 +360,13 @@ function resolveReportData(result, params, locale) {
     return { ...resolveGrouping(contract, { ...params, groupBy: '' }, null, locale), rows: chart.rows, openingRows, chartMeta: chart.meta };
   }
 
+  // ETP-6417: a grouped-listing report (Stock) asked for the interactive view's tree: the rows are the ones the
+  // screen shows (its expanded groups), and the totals / KPIs / every item travel in `chartMeta` (-> `meta`).
+  if (isGroupsTreeRender(contract, params) && Array.isArray(rows)) {
+    const groups = buildRenderGroupsTree(rows, params, contract, locale);
+    return { ...resolveGrouping(contract, { ...params, groupBy: '' }, null, locale), rows: groups.rows, openingRows, chartMeta: groups.meta };
+  }
+
   // Account-report tree reports (ETP-4899 — Profit & Loss, Balance Sheet): the
   // SQL returns the FLAT node list, and the indented tree (roll-up, formula
   // nodes, account-level cutoff) is assembled here, replacing `rows` so
@@ -381,6 +391,11 @@ async function checkRenderOrgAccess(reportId, session, params) {
   try {
     const contract = JSON.parse(readFileSync(contractPath, 'utf8'));
     if (!contract.sql) return null; // NEO / jrxml reports: nothing reads __ORGID__ here
+    // A `source: 'neo'` contract that also declares SQL (ETP-6417) only reads it for the groups render.
+    if (contract.neo?.endpoint && !isGroupsTreeRender(contract, params)) return null;
+    // A date the SQL cannot read is the caller's mistake (400), as on /query, not a failed query.
+    const badDate = invalidDateParam(contract, params);
+    if (badDate) return badDate;
     await assertReportOrgAccess(await getPool(), session, { contract, params });
     return null;
   } catch (e) {
@@ -445,7 +460,7 @@ async function renderReport(renderMatch, req, res) {
   try {
     session = await resolveReportSession(req.headers, { method: req.method, etendoBase: ETENDO_URL });
     // ETP-6080: the role must be allowed to open this report, as on /query.
-    await assertReportAccess(session, reportId, { etendoBase: ETENDO_URL });
+    await assertReportAccess(session, reportAccessId(ARTIFACTS_DIR, reportId), { etendoBase: ETENDO_URL });
   } catch (e) {
     const { status, body: errorBody } = reportAuthErrorBody(e);
     json(res, status, errorBody);
@@ -484,7 +499,10 @@ async function renderReport(renderMatch, req, res) {
     // of report-sql.js warns about: an engine-level rule implemented in one of the
     // two render paths is a rule that does not reach production. Keep the two in
     // sync; better still, hoist into a shared module the next time this is touched.
-    const perFormatTemplateFile = { xlsx: 'template-excel.hbs', csv: 'template-csv.hbs' }[format];
+    // ETP-6417: the groups render has its own set (`template-groups*.hbs`): the report's regular templates read the NEO rows.
+    const perFormatTemplateFile = isGroupsTreeRender(contract, params)
+      ? groupsTemplateFile(format)
+      : { xlsx: 'template-excel.hbs', csv: 'template-csv.hbs' }[format];
     const perFormatTemplatePath = perFormatTemplateFile ? join(artifactDir, perFormatTemplateFile) : null;
     const templatePath = (perFormatTemplatePath && existsSync(perFormatTemplatePath))
       ? perFormatTemplatePath

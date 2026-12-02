@@ -553,7 +553,8 @@ describe('report i18n', () => {
     });
 
     it('checks the role may open the report before the org check on /render (ETP-6080)', () => {
-      const access = SERVER_SRC.indexOf('await assertReportAccess(session, reportId, { etendoBase: ETENDO_URL })');
+      // ETP-6417: the id checked is the contract's `accessReportId` when it declares one, else the requested id.
+      const access = SERVER_SRC.indexOf('await assertReportAccess(session, reportAccessId(ARTIFACTS_DIR, reportId), { etendoBase: ETENDO_URL })');
       const org = SERVER_SRC.indexOf('await checkRenderOrgAccess(reportId, session, params)');
       assert.ok(access > 0 && access < org, 'assertReportAccess must run before the org check on /render');
     });
@@ -627,5 +628,28 @@ describe('server.js — chart tree render wiring (ETP-6084)', () => {
     assert.ok(chart < SERVER_SRC.indexOf('contract.sql?.operandsQuery !== undefined && Array.isArray(rows)'));
     assert.match(SERVER_SRC, /buildRenderChartTree\(rows, params,/);
     assert.match(SERVER_SRC, /neoMeta: chartMeta \? \{ \.\.\.neoMeta, \.\.\.chartMeta \} : neoMeta/);
+  });
+});
+
+describe('server.js — groups tree render wiring (ETP-6417)', () => {
+  it('takes the NEO path unless the groups render asks for the SQL, so the old viewer is unchanged', () => {
+    assert.match(SERVER_SRC, /if \(contract\.neo\?\.endpoint && !isGroupsTreeRender\(contract, params\)\) \{/);
+  });
+
+  it('does not cap the rows of a groups render, and skips the org check for a NEO render that never reads the SQL', () => {
+    assert.match(SERVER_SRC, /if \(!isGroupsTreeRender\(contract, params\)\) sql = applyLimitToSql\(limit, sql\)/);
+    assert.match(SERVER_SRC, /if \(contract\.neo\?\.endpoint && !isGroupsTreeRender\(contract, params\)\) return null;/);
+  });
+
+  it('builds the groups tree after the chart one and before the PyG tree, feeding the same meta channel', () => {
+    const groups = SERVER_SRC.indexOf('if (isGroupsTreeRender(contract, params) && Array.isArray(rows))');
+    assert.ok(groups > SERVER_SRC.indexOf('if (isChartTreeRender(contract, params)'));
+    assert.ok(groups < SERVER_SRC.indexOf('contract.sql?.operandsQuery !== undefined && Array.isArray(rows)'));
+    assert.match(SERVER_SRC, /buildRenderGroupsTree\(rows, params, contract, locale\)/);
+    assert.match(SERVER_SRC, /chartMeta: groups\.meta/);
+  });
+
+  it('prints through its own template set', () => {
+    assert.match(SERVER_SRC, /isGroupsTreeRender\(contract, params\)\s*\? groupsTemplateFile\(format\)/);
   });
 });
