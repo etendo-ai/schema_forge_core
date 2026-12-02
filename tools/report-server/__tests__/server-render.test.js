@@ -140,8 +140,6 @@ describe('registerReportHelpers whitelist stability contract', () => {
     'formatDateDisplay',
     'formatDateLocale',
     'formatNumber',
-    // ETP-6417: the Stock report's "Var. %" (one decimal), canonical in report-html-helpers.js.
-    'formatPercent1',
     'ifCond',
     'isGroupBreak',
     'resetGroupTracking',

@@ -122,18 +122,6 @@ export function createReportHelpers({ numberFormat } = {}) {
     return formatted === '-' + zero ? zero : formatted;
   }
 
-  // ETP-6417 — a percentage with ONE decimal (the Stock report's "Var. %", as on screen), grouped like formatCurrency.
-  // Generated per call with the instance separators baked in on the jsreport path (see buildJsreportHelpersString).
-  function formatPercent1(value) {
-    if (value == null) return '';
-    const num = Number(value);
-    if (isNaN(num)) return String(value);
-    const fmt = new Intl.NumberFormat('es-ES', { minimumFractionDigits: 1, maximumFractionDigits: 1, useGrouping: true });
-    const formatted = fmt.format(num);
-    const zero = fmt.format(0);
-    return formatted === '-' + zero ? zero : formatted;
-  }
-
   function formatBoolean(value) {
     return value ? 'Yes' : 'No';
   }
@@ -363,7 +351,6 @@ export function createReportHelpers({ numberFormat } = {}) {
     resetGroupTracking,
     formatDate,
     formatCurrency,
-    formatPercent1,
     formatBoolean,
     formatNumber,
     ifCond,
@@ -757,7 +744,6 @@ export function registerReportHelpers(handlebars, helpersCode) {
 const CANONICAL_HELPER_NAMES = new Set([
   ...Object.keys(JSREPORT_HELPER_SOURCES),
   'formatCurrency',
-  'formatPercent1',
   'formatNumber',
 ]);
 
@@ -889,13 +875,6 @@ export function buildJsreportHelpersString(helpersCode, numberFormatOverride, se
   return __groupEsEs(num, 2, 2);
 }`;
 
-  const formatPercent1Src = `function formatPercent1(value) {
-  if (value == null) return '';
-  var num = Number(value);
-  if (isNaN(num)) return String(value);
-  return __groupEsEs(num, 1, 1);
-}`;
-
   const minFrac = (numberFormat && numberFormat.minimumFractionDigits != null) ? numberFormat.minimumFractionDigits : 0;
   const maxFrac = (numberFormat && numberFormat.maximumFractionDigits != null) ? numberFormat.maximumFractionDigits : 3;
   const formatNumberSrc = `function formatNumber(value) {
@@ -909,7 +888,7 @@ export function buildJsreportHelpersString(helpersCode, numberFormatOverride, se
   // locals, so a production bundle emits minified function names AND minified
   // closure-variable references — see JSREPORT_HELPER_SOURCES above.
   const canonicalSrc = Object.values(JSREPORT_HELPER_SOURCES)
-    .concat(groupEsEsSrc, formatCurrencySrc, formatPercent1Src, formatNumberSrc)
+    .concat(groupEsEsSrc, formatCurrencySrc, formatNumberSrc)
     .join('\n\n');
 
   const extras = helpersCode ? extractTopLevelFunctions(helpersCode).filter((f) => !CANONICAL_HELPER_NAMES.has(f.name)) : [];

@@ -405,14 +405,6 @@ function currencySymbol(code) {
   }
 }
 
-/** `value` rounded to one decimal, half away from zero on the decimal value (the screen's "Var. %"); null stays null. */
-function round1(value) {
-  if (value === null || value === undefined) return null;
-  const abs = Math.abs(value);
-  const out = Math.round(Number(`${abs}e1`)) / 10;
-  return value < 0 && out !== 0 ? -out : out;
-}
-
 const isNil = (v) => v === null || v === undefined;
 
 function variationKind(v) {
@@ -420,36 +412,14 @@ function variationKind(v) {
   return v > 0 ? 'up' : 'down';
 }
 
-/** The kind of a row's change in %: `new` / `none` without a base, else `zero` when it rounds to 0,0 % (no arrow), else up / down. */
-function pctKindOf(current, variation, pct, rounded) {
-  if (isNil(pct)) return !isNil(current) && Math.abs(current) >= EPSILON ? 'new' : 'none';
-  // A change that rounds to 0,0 % has no arrow (the prototype's rule), whatever the amount did.
-  return rounded === 0 ? 'zero' : variationKind(variation);
-}
-
-/** What one measure (`qty` / `value`) of a row says about its change: the kinds, the % size and its machine formats. */
-function measureVariation(measure, current, variation, pct) {
-  const rounded = round1(pct);
-  return {
-    [`${measure}VarKind`]: isNil(variation) ? 'none' : variationKind(variation),
-    [`${measure}PctKind`]: pctKindOf(current, variation, pct, rounded),
-    [`${measure}PctAbs`]: rounded === null ? null : Math.abs(rounded),
-    // Machine formats (Excel / CSV): the screen's one decimal, empty where there is no base.
-    [`${measure}PctR1`]: rounded,
-    [`${measure}PctFixed1`]: rounded === null ? '' : rounded.toFixed(1),
-  };
-}
-
 /**
- * What the print says about a row's change, read like the screen does: the amount is "—" when there is none (`none` / `zero`),
- * the % is `new` when there was nothing to compare with (and a figure now), `none` when neither, `zero` for no change (a "0,0 %"
- * with no arrow), else `up` / `down` with its absolute size. The templates only pick the wording; `...PctAbs` is the size.
+ * What the print says about a row's change in amount, read like the screen does: `none` when there is no figure to compare, `zero`
+ * for no change, else `up` / `down`. The templates only pick the wording ("—" for none and zero, a "+" for up); the % is printed
+ * as it is, the Profit & Loss way, so it needs no kind of its own.
  */
 export function renderVariation(node) {
-  return {
-    ...measureVariation('qty', node.qty, node.qtyVariation, node.qtyVariationPct),
-    ...measureVariation('value', node.value, node.valueVariation, node.valueVariationPct),
-  };
+  const kindOf = (variation) => (isNil(variation) ? 'none' : variationKind(variation));
+  return { qtyVarKind: kindOf(node.qtyVariation), valueVarKind: kindOf(node.valueVariation) };
 }
 
 /**

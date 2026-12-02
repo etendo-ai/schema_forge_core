@@ -47,10 +47,10 @@ function metaFor(over = {}) {
 
 describe('Stock templates render with the helpers the deployed report server registers (ETP-6417)', { skip: !HAVE && 'the functional repo artifacts are not next to this checkout (set SCHEMA_FORGE_ARTIFACTS)' }, () => {
   for (const measure of ['both', 'units', 'value']) {
-    it(`template-groups.hbs (PDF/HTML) with a comparison, measure ${measure}: no missing helper, cards, one-decimal %`, () => {
+    it(`template-groups.hbs (PDF/HTML) with a comparison, measure ${measure}: no missing helper, cards, % with two decimals like P&L`, () => {
       const html = compile('inventory-stock-report/template-groups.hbs')(metaFor({ measure }).data);
       assert.match(html, /<div class="kpi-label">Valor del stock<\/div>/);
-      assert.match(html, /\d+,\d %/); // formatPercent1: one decimal
+      assert.match(html, /\d+,\d{2} %/); // formatCurrency, as the P&L PDF prints its %
       assert.doesNotMatch(html, /undefined|\[object/);
     });
   }

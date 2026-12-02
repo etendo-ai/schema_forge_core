@@ -359,20 +359,17 @@ describe('groupsTemplateFile', () => {
 });
 
 describe('renderVariation / the render meta — what the print says about a change', () => {
-  it('reads like the screen: none / zero / up / down for the amount, new / none / zero / up / down (with its size) for the %', () => {
-    const v = (node) => renderVariation({ qty: 0, value: 0, qtyVariation: null, valueVariation: null, qtyVariationPct: null, valueVariationPct: null, ...node });
-    assert.equal(v({}).qtyVarKind, 'none');
-    assert.equal(v({ qty: 0, qtyVariation: 0, qtyVariationPct: 0 }).qtyPctKind, 'zero');
-    assert.equal(v({ qty: 30, qtyVariation: 10, qtyVariationPct: 50 }).qtyPctKind, 'up');
-    assert.equal(v({ qty: 5, qtyVariation: -5, qtyVariationPct: -50 }).qtyPctAbs, 50);
-    assert.equal(v({ qty: 5, qtyVariation: 5, qtyVariationPct: null }).qtyPctKind, 'new');
-    assert.equal(v({ qty: 0, qtyVariation: 0, qtyVariationPct: null }).qtyPctKind, 'none');
+  it('reads the change in amount like the screen: none / zero / up / down (the % is printed as it is, the P&L way)', () => {
+    const v = (node) => renderVariation({ qtyVariation: null, valueVariation: null, ...node });
+    assert.deepEqual(v({}), { qtyVarKind: 'none', valueVarKind: 'none' });
+    assert.deepEqual(v({ qtyVariation: 0, valueVariation: 0.001 }), { qtyVarKind: 'zero', valueVarKind: 'zero' });
+    assert.deepEqual(v({ qtyVariation: 10, valueVariation: -5 }), { qtyVarKind: 'up', valueVarKind: 'down' });
   });
 
   it('every printed row and the totals carry it, and the meta names the currency symbol', () => {
     const rows = [leaf('A', 'F', 'X', { qty: 3, value: 6, qty_ref: 2, value_ref: 4, currency: 'EUR' })];
     const { rows: printed, meta } = buildRenderGroupsTree(rows, { compareDate: '2026-10-31', groupBy: 'warehouse' }, {});
-    assert.ok(printed.every((r) => 'qtyVarKind' in r && 'valuePctKind' in r));
+    assert.ok(printed.every((r) => 'qtyVarKind' in r && 'valueVarKind' in r));
     assert.equal(meta.groupsTotals.qtyVarKind, 'up');
     assert.equal(meta.groupsCurrencySymbol, '€');
     assert.equal(buildRenderGroupsTree(ROWS, {}).meta.groupsCurrencySymbol, '');
@@ -398,18 +395,6 @@ describe('renderVariation / the render meta — what the print says about a chan
     const closed = buildRenderGroupsTree(ROWS, { groupBy: 'warehouse', expandedNodeIds: 'none' }, {}).rows;
     assert.ok(closed.every((r) => r.type === 'group'));
     assert.equal(closed.length, 2);
-  });
-
-  it('the % has the screen\'s one decimal in the machine fields, an arrow only when it does not round to 0,0 %', () => {
-    const v = (node) => renderVariation({ qty: 0, value: 0, qtyVariation: null, valueVariation: null, qtyVariationPct: null, valueVariationPct: null, ...node });
-    const up = v({ value: 11.25, valueVariation: 1.25, valueVariationPct: 12.54 });
-    assert.deepEqual([up.valuePctR1, up.valuePctFixed1, up.valuePctAbs, up.valuePctKind], [12.5, '12.5', 12.5, 'up']);
-    const down = v({ value: 5, valueVariation: -5, valueVariationPct: -50 });
-    assert.deepEqual([down.valuePctR1, down.valuePctFixed1, down.valuePctKind], [-50, '-50.0', 'down']);
-    const tiny = v({ value: 10.004, valueVariation: 0.004, valueVariationPct: 0.04 });
-    assert.deepEqual([tiny.valuePctKind, tiny.valuePctR1, tiny.valuePctFixed1], ['zero', 0, '0.0']); // 0,0 %: no arrow
-    const nuevo = v({ value: 5, valueVariation: 5, valueVariationPct: null });
-    assert.deepEqual([nuevo.valuePctKind, nuevo.valuePctR1, nuevo.valuePctFixed1], ['new', null, '']);
   });
 
   it('with a comparison the render meta carries the export headers as whole texts with the dates, in the order of the language', () => {
