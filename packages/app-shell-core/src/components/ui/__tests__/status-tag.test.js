@@ -54,6 +54,11 @@ describe('StatusTag — TONE_STYLES Figma tokens', () => {
     assert.deepEqual(TONE_STYLES.blue, { background: '#EBEFFF', color: '#2B48BC' });
   });
 
+  it('peach and gray use the Figma Badge Orange / Gray palettes (ETP-6516)', () => {
+    assert.deepEqual(TONE_STYLES.peach, { background: '#FFF2EE', color: '#B82E00' });
+    assert.deepEqual(TONE_STYLES.gray, { background: '#F3F5F9', color: '#40465C' });
+  });
+
   it('success uses Figma green palette (#EEFBF4 / #17663A)', () => {
     assert.equal(TONE_STYLES.success.background, '#EEFBF4');
     assert.equal(TONE_STYLES.success.color, '#17663A');

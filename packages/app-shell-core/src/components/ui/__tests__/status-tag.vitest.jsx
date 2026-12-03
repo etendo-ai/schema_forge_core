@@ -43,6 +43,14 @@ describe('StatusTag', () => {
     expect(el).toHaveStyle({ background: '#EBEFFF', color: '#2B48BC' });
   });
 
+  it('renders the peach and gray tones with the Figma Badge palettes (ETP-6516)', () => {
+    const { rerender } = render(<StatusTag status="X" tone="peach" label="p" />);
+    expect(screen.getByText('p').className).toContain('status-tag--peach');
+    expect(screen.getByText('p')).toHaveStyle({ background: '#FFF2EE', color: '#B82E00' });
+    rerender(<StatusTag status="X" tone="gray" label="g" />);
+    expect(screen.getByText('g')).toHaveStyle({ background: '#F3F5F9', color: '#40465C' });
+  });
+
   it('applies correct CSS classes per tone', () => {
     const { rerender } = render(<StatusTag status="CO" label="s" />);
     expect(screen.getByText('s').className).toContain('status-tag--success');
