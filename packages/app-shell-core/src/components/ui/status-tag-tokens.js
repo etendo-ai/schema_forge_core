@@ -9,6 +9,9 @@ export const TONE_STYLES = {
   caution:     { background: '#FFE8E1', color: '#B82E00' },
   // ETP-6516: Figma Badge "Blue" (color/text/accent/blue on color/background/accent/blue).
   blue:        { background: '#EBEFFF', color: '#2B48BC' },
+  // ETP-6516: Figma Badge "Orange" (a softer peach than `caution`) and "Gray" (gray-bolder fill).
+  peach:       { background: '#FFF2EE', color: '#B82E00' },
+  gray:        { background: '#F3F5F9', color: '#40465C' },
 };
 
 export const BASE_STYLE = {
