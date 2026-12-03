@@ -1527,6 +1527,21 @@ describe('Journal entries (ETP-6513)', () => {
       assert.equal(toJournalEntries([line('g', '2026-01-01', 1, 10.01, 0), line('g', '2026-01-01', 1, 0, 10)])[0].balanced, false);
     });
     it('returns [] for no rows', () => assert.deepEqual(toJournalEntries(), []));
+    // ETP-6513 CP-12: a line filter keeps one debit line; the whole entry still balances.
+    it('takes balanced from the whole-entry SQL flag, not the lines received', () => {
+      const shown = (flags) => ({ ...line('g', '2026-01-01', 1, 10, 0), ...flags });
+      const ok = toJournalEntries([shown({ entry_balanced: true, entry_partial: true })])[0];
+      assert.equal(ok.balanced, true);
+      assert.equal(ok.partial, true);
+      assert.equal('wholeBalanced' in ok, false);
+      assert.equal(toJournalEntries([shown({ entry_balanced: false, entry_partial: true })])[0].balanced, false);
+      assert.equal(toJournalEntries([shown({ entry_balanced: true }), shown({ entry_balanced: false })])[0].balanced, false);
+    });
+    it('falls back to the line sums and partial=false when the rows carry no flags', () => {
+      const e = toJournalEntries([line('g', '2026-01-01', 1, 10, 0)])[0];
+      assert.equal(e.balanced, false);
+      assert.equal(e.partial, false);
+    });
   });
 
   describe('groupJournalEntries / journalGroupLabel', () => {
