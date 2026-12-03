@@ -193,3 +193,5 @@ Presentation keys are shared (`fieldMaxLengthError`, `fieldMinLengthError`, `fie
   engine's temporary `compatAdapter` replaces them until contracts declare `format`.
 
 The code → i18n mapping is `describeValidationError` (exported from the engine); import only overrides the wording of the email and phone keys (`importErrorInvalidEmail`, `importErrorInvalidPhone`). `format: 'url'` now requires a domain-shaped host (two or more labels and an alphabetic TLD, or an IPv4 literal).
+
+`normalizePhone` and `PHONE_MAX_LENGTH` are re-exported from the engine entry point (ETP-4557): import, form and grid share one phone normaliser (whitespace removed), so the length that is checked is the length that is stored.
