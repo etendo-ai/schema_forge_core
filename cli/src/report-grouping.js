@@ -917,7 +917,7 @@ export const CHART_AMOUNT_FIELDS = Object.freeze({
 });
 const CHART_AMOUNTS = Object.keys(CHART_AMOUNT_FIELDS);
 const CHART_ROOT_ID = '__chart_root__';
-const BALANCE_TOLERANCE = 0.005;
+const BALANCE_TOLERANCE = 0.005; // the Journal SQL repeats it in entry_balanced (report-journal-entries contract)
 /** A sum of many roots can leave float noise (1.8e-12) that `cleanAmount` keeps: below a millionth it is zero. */
 const denoise = (v) => cleanAmount(Math.abs(v) < 1e-6 ? 0 : v);
 
@@ -1110,7 +1110,10 @@ const amountOf = (v) => Number(v) || 0;
 
 /**
  * Journal rows (one per line, in SQL order) -> entries in first-seen order. Each entry carries its
- * header fields, its lines, its debit and credit totals and `balanced` (debit = credit).
+ * header fields, its lines, its debit and credit totals, `balanced` and `partial`.
+ * `balanced` is the WHOLE entry: a line filter (account, contact, org...) returns only some lines, so
+ * the SQL sends `entry_balanced` computed over all of them; rows without it (mocks) fall back to the
+ * sum of the lines received. `partial` = the SQL says the lines shown are not the whole entry.
  */
 export function toJournalEntries(rows = []) {
   const byKey = new Map();
@@ -1123,6 +1126,7 @@ export function toJournalEntries(rows = []) {
         documentType: row.document_type || '', docBaseType: row.docbasetype || null, isReturn: row.isreturn || null,
         documentNo: row.documentno || '', family: row.entry_family || 'other', bpName: '',
         description: row.entry_description || '', lines: [], debit: 0, credit: 0,
+        wholeBalanced: null, partial: false,
       };
       byKey.set(key, entry);
     }
@@ -1130,11 +1134,13 @@ export function toJournalEntries(rows = []) {
     entry.debit += amountOf(row.amtacctdr);
     entry.credit += amountOf(row.amtacctcr);
     if (!entry.bpName && row.bpname) entry.bpName = row.bpname;
+    if (typeof row.entry_balanced === 'boolean') entry.wholeBalanced = entry.wholeBalanced !== false && row.entry_balanced;
+    if (row.entry_partial === true) entry.partial = true;
   }
-  return [...byKey.values()].map((e) => {
+  return [...byKey.values()].map(({ wholeBalanced, ...e }) => {
     const debit = cleanAmount(e.debit);
     const credit = cleanAmount(e.credit);
-    return { ...e, debit, credit, balanced: Math.abs(debit - credit) < BALANCE_TOLERANCE };
+    return { ...e, debit, credit, balanced: wholeBalanced ?? Math.abs(debit - credit) < BALANCE_TOLERANCE };
   });
 }
 
