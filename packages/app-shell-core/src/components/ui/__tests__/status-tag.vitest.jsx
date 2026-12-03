@@ -36,6 +36,13 @@ describe('StatusTag', () => {
     expect(el.className).not.toContain('status-tag--success');
   });
 
+  it('renders the blue tone with the Figma Badge Blue palette (ETP-6516)', () => {
+    render(<StatusTag status="SB" tone="blue" label="Sent" />);
+    const el = screen.getByText('Sent');
+    expect(el.className).toContain('status-tag--blue');
+    expect(el).toHaveStyle({ background: '#EBEFFF', color: '#2B48BC' });
+  });
+
   it('applies correct CSS classes per tone', () => {
     const { rerender } = render(<StatusTag status="CO" label="s" />);
     expect(screen.getByText('s').className).toContain('status-tag--success');

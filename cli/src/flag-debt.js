@@ -380,7 +380,8 @@ function isFile(target) {
 // ── Scanning ────────────────────────────────────────────────────────────────
 
 /**
- * Yields every scannable file under `root`, as a path relative to `root`.
+ * Yields every scannable file under `root`, as a path relative to `root`. Inside a git work
+ * tree, only files git versions (see versionedFiles).
  *
  * `skipPaths` blocks specific absolute directories. Roots can nest — the
  * backend module lives inside the repo — and without this a file under the
@@ -407,10 +408,30 @@ function isScannableFile(entry, extensions) {
   return extensions.has(path.extname(entry.name));
 }
 
+/**
+ * Files git would version under `root` (tracked, plus untracked ones `.gitignore` does not
+ * exclude), as `/`-separated paths relative to `root`; null when `root` is not in a git
+ * work tree or when that tree ignores `root` itself, so the caller falls back to walking everything. A local build output
+ * (`dist-e2e/`) is ignored by git, and must not count as a touch point.
+ */
+export function versionedFiles(root) {
+  // A root its enclosing repo ignores (a module copy without its own .git under etendo_core's
+  // `/modules/*`) would list nothing and score 0: walk it as if there were no repo.
+  // Sonar S4036 reviewed: fixed `git` binary and constant arguments on a developer/CI CLI, no external input.
+  const ignored = spawnSync('git', ['check-ignore', '-q', '.'], { cwd: root }); // NOSONAR
+  if (!ignored.error && ignored.status === 0) return null;
+  const result = spawnSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], { // NOSONAR
+    cwd: root, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024,
+  });
+  if (result.error || result.status !== 0) return null;
+  return new Set(result.stdout.split('\0').filter(Boolean));
+}
+
 export function* walkFiles(root, {
   skipDirNames = SKIP_DIR_NAMES, extensions = SOURCE_EXTENSIONS, skipPaths = [],
 } = {}) {
   const blocked = new Set(skipPaths.map((target) => path.resolve(target)));
+  const versioned = versionedFiles(root);
   const stack = [''];
   while (stack.length > 0) {
     const relativeDir = stack.pop();
@@ -420,7 +441,8 @@ export function* walkFiles(root, {
         if (isWalkableDir(entry, path.resolve(root, relative), { skipDirNames, blocked })) {
           stack.push(relative);
         }
-      } else if (entry.isFile() && isScannableFile(entry, extensions)) {
+      } else if (entry.isFile() && isScannableFile(entry, extensions)
+        && (!versioned || versioned.has(relative.split(path.sep).join('/')))) {
         yield relative;
       }
     }

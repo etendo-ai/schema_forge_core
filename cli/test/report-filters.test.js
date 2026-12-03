@@ -261,3 +261,37 @@ describe('filterAndTransformParams — param-level excludeFromSummary', () => {
     assert.equal(filterAndTransformParams({ dateFrom: 'x' }, c, 'en_US').length, 1);
   });
 });
+
+describe('filterAndTransformParams — the Stock report header (ETP-6417)', () => {
+  const contract = {
+    localeDates: true,
+    parameters: [
+      { name: 'dateTo', type: 'date', label: { en_US: 'Stock as of', es_ES: 'Stock a fecha' } },
+      { name: 'compareDate', type: 'date', hidden: true, showInSummary: true, label: { en_US: 'Compare with', es_ES: 'Comparar con' }, summaryLabel: { en_US: 'Compared with', es_ES: 'Comparado con' } },
+      { name: 'groupBy', noneLabel: { en_US: 'No grouping', es_ES: 'Sin agrupar' } },
+      { name: 'dim', groupByValue: 'warehouse', label: { en_US: 'Warehouse', es_ES: 'Almacén' } },
+      { name: 'thenBy', options: [{ value: 'none', label: { en_US: 'None', es_ES: 'Nada' } }] },
+    ],
+  };
+  const params = { dateTo: '2026-04-26', compareDate: '2026-04-23', groupBy: 'none', thenBy: 'none' };
+
+  it('prints the compared date like a filter, in the same format as every other date of the header (one order per language)', () => {
+    const en = filterAndTransformParams(params, contract, 'en_US');
+    assert.deepEqual(en.slice(0, 2), [{ label: 'Stock as of', value: '04/26/2026' }, { label: 'Compared with', value: '04/23/2026' }]);
+    const es = filterAndTransformParams(params, contract, 'es_ES');
+    assert.deepEqual(es.slice(0, 2), [{ label: 'Stock a fecha', value: '26/04/2026' }, { label: 'Comparado con', value: '23/04/2026' }]);
+  });
+
+  it('a contract without `localeDates` keeps DD/MM/YYYY in English, and a hidden param without `showInSummary` stays out', () => {
+    const plain = { ...contract, localeDates: undefined, parameters: contract.parameters.map((p) => (p.name === 'compareDate' ? { ...p, showInSummary: undefined } : p)) };
+    assert.deepEqual(filterAndTransformParams(params, plain, 'en_US')[0], { label: 'Stock as of', value: '26/04/2026' });
+    assert.ok(!filterAndTransformParams(params, plain, 'en_US').some((f) => f.label === 'Compared with'));
+  });
+
+  it('"Sin agrupar" prints its label, not the raw "none"; a dimension and a select option keep resolving', () => {
+    assert.ok(filterAndTransformParams(params, contract, 'es_ES').some((f) => f.value === 'Sin agrupar'));
+    assert.ok(!filterAndTransformParams(params, contract, 'es_ES').some((f) => f.value === 'none'));
+    assert.equal(filterAndTransformParams({ groupBy: 'warehouse' }, contract, 'es_ES')[0].value, 'Almacén');
+    assert.equal(filterAndTransformParams({ thenBy: 'none' }, contract, 'en_US')[0].value, 'None');
+  });
+});

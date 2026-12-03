@@ -12,6 +12,7 @@ Body: `{ params, locale, limit? }`. `params` are the contract's parameters, the 
 | Account tree with `periods` (needs `sql.periodQuery`, ETP-6239) | `{ kind: 'tree', rows, periods, hiddenCount }`, rows with `cells[]`, `visible`, `parentIds` (see *Columns by period*) |
 | Split (`splitBy` + `splitNodeId` + `splitSign`, needs `sql.splitQuery`) | `{ kind: 'split', rows }` |
 | Split with `periods` (needs `sql.splitPeriodQuery`, ETP-6239) | `{ kind: 'split', rows, periods, hiddenCount }`, rows with `cells[]` |
+| Grouped listing (`tree: 'groups'` + `sql.query`, ETP-6417: Stock) | `{ kind: 'tree', shape: 'groups', groupBy, thenBy, compare, rows, totals, kpis }` (see *Grouped listing*) |
 | Listing (General Ledger, Journal Entries) | `{ kind: 'rows', rows, openingRows }` |
 
 Errors are `{ error, code }`:
@@ -27,6 +28,7 @@ Errors are `{ error, code }`:
 | 404 | `REPORT_NOT_FOUND` | unknown report id |
 | 400 | `QUERY_NOT_SUPPORTED`, `INVALID_LIMIT`, `SPLIT_NOT_SUPPORTED` | bad request for this report |
 | 400 | `INVALID_PERIODS`, `PERIOD_RANGE_TOO_LONG` | a bad `periods` value (ETP-6239); `/render` answers the same `{ error, code }` |
+| 400 | `INVALID_DATE`, `FUTURE_DATE` | a declared `type: 'date'` parameter is not a real `yyyy-MM-dd` day, or a `noFuture: true` one is after tomorrow (ETP-6417); `/render` answers the same `{ error, code }` |
 | 504 | `REPORT_TIMEOUT` | the query ran past the statement timeout (ETP-6146); the UI shows a translated message |
 | 499 | `REPORT_CANCELLED` | the client disconnected; the SQL was cancelled (nobody reads this answer) |
 | 500 | `QUERY_FAILED` | logged server-side; the SQL and the DB message never reach the client |
@@ -48,6 +50,46 @@ Errors are `{ error, code }`:
 Hidden report parameter, a comma-joined string of expanded tree row ids. Absent or blank means "not sent": the export keeps the `accountLevel` cutoff (the old viewer sends `''` for every parameter it has no value for). `'none'` (`NO_EXPANDED_NODES`) means nothing is open, so only the top rows print. Any other value prints exactly those rows.
 
 Functional reference for the first consumer: `docs/generated-custom-windows/profit-loss.md` in `etendo_schema_forge`.
+
+## Entry list body (`body: 'entries'`, ETP-6513)
+
+A contract with `"body": "entries"` is a journal-style list (one row per line, folded into entries by `fact_acct_group_id` + day). `buildReportDescriptor` forwards `body` when declared. On `/render`, `resolveReportData` (both engines) adds `meta.journal = buildRenderJournal(rows, params, contract, locale)` when `expandedEntries` is sent; otherwise nothing changes.
+
+Hidden parameters read by `buildRenderJournal` (`cli/src/report-grouping.js`):
+
+- `expandedEntries`: `'all'` (`JOURNAL_EXPAND_ALL`), `'none'` (`JOURNAL_EXPAND_NONE`) or comma-joined entry keys. Absent or blank: no `meta.journal`.
+- `entryKeys`: comma-joined keys to keep (`'none'` keeps nothing). Absent or blank: every entry.
+- `entrySort`: `date` or `entry`, optional `:desc`. Default `date` ascending. The sort is stable.
+- `entryGroupBy`: one of `JOURNAL_GROUPINGS` (`''`, `day`, `month`, `family`).
+
+Shape: `{ by, groups: [{ key, label, entries, debit, credit }], totals: { debit, credit, entries, unbalanced } }`. Each entry: `key, factAcctGroupId, date, entryNo, documentType, docBaseType, isReturn, documentNo, family, bpName, description, lines, debit, credit, balanced, open`. Group labels come from `journalGroupLabel` (the contract's `entryFamily` option label for `family`; `Intl` in UTC for `day` / `month`). The UI string `unbalanced` is in `REPORT_UI_STRINGS`.
+
+`docTypeLabel(docbasetype, isreturn, translatedName, locale)` (`cli/src/report-i18n.js`) is the document-type label the reports print (return variants of MMR/MMS first, then `DOC_TYPE_LABEL_OVERRIDES`, else the translated name). The jsreport helper `translateDocType` keeps its own copy because it is stringified into the container; change both.
+
+Functional reference: `docs/generated-custom-windows/report-journal-entries.md` in `etendo_schema_forge`.
+
+## Account blocks body (`body: 'ledger'`, ETP-6512)
+
+A contract with `"body": "ledger"` is a general ledger: one row per line in account-code order, plus `openingRows` (`sql.openingQuery`, the balance before the period, by account and dimension). On `/render`, `resolveReportData` (both engines, through `interactiveBodyMeta` in the report-server) adds `meta.ledger = buildRenderLedger(rows, openingRows, params, contract, locale)` when `expandedAccounts` is sent; otherwise nothing changes.
+
+Pure functions (`cli/src/report-grouping.js`), shared by the SPA view and `/render`:
+
+- `toLedgerAccounts(rows, openingRows, { includeZero, locale })` returns one account per code, in code order (plain `<`, like PostgreSQL's C collation), each `{ key, value, name, accountId, opening, lines, debit, credit, movement, closing }`.
+  - `opening` and `closing` are `{ amtacctdr, amtacctcr, total }`.
+  - Each line carries `runningBalance` from the opening; the raw accumulator is cleaned once per row, as in `buildNestedGroups`.
+  - The line's `documentType` is already `docTypeLabel`led. `document` is the type plus the number, and `detail` is the contact · the description: the two printed cells.
+  - `includeZero` adds the accounts with an opening ≠ 0 and no line.
+- `shapeLedger(accounts, openingRows, { search, sort, groupBy })` returns `{ by, sort, accounts: [{ ...account, groups }], totals }`.
+  - `groups` is one group with key `''` when not grouped. Grouped by one of `LEDGER_GROUPINGS` (`bpartner`, `product`, `project`, `costcenter`), each group gets its own opening (`foldOpeningBalance` with the dimension) and running balance. A key with an opening balance (≥ 0.005) and no line in the period still gets its group, so the groups add up to the account.
+  - The search hides lines, but the balances are computed before it. An account whose code or name matches keeps every line. Amounts match plain, fixed, or grouped either way, with no locale formatter, so the view and the export agree.
+  - `sort: 'amount'` (`LEDGER_SORTS`) orders by |amount| and sets `runningBalance` to null.
+- `buildRenderLedger` reads these hidden parameters:
+  - `expandedAccounts`: `'all'` (`LEDGER_EXPAND_ALL`), `'none'` (`LEDGER_EXPAND_NONE`) or comma-joined codes. Absent or blank: no `meta.ledger`.
+  - `ledgerSearch`, `ledgerSort`, `ledgerGroupBy` and `includeZero`.
+  
+  Each account adds `expanded` and `showLines` (open and has a line: a flat export prints its lines, else one row with its sums). Group labels come from `ledgerGroupLabel` (the value, or the contract's `labels.ledgerNoValue`).
+
+Functional reference: `docs/generated-custom-windows/report-general-ledger.md` in `etendo_schema_forge`.
 
 ## Columns by period (ETP-6239)
 
@@ -114,6 +156,8 @@ Both are opt-in and structural (no report id in code); a contract without them a
 
 **`balanceCheck: true`** (contract top level, server-side, not forwarded in the descriptor). The `/query` tree answer (plain or with `periods`) gets `balance: { balanced, activo, pnPasivo, diff }`: the rows with no `parentId` (the top of each side) per `group` in the displayed sign, the first group (Activo) against the second (Patrimonio Neto y Pasivo); `diff = activo - pnPasivo`, `balanced` when `|diff| < 0.005`. Anything but exactly two root groups -> `balance: null`. `balanceRef` is the same shape for the comparison: with `periods`, `{ sly, prev }` (bucket 0); without, the plain `amount_ref` block, present only with `compareTo=true`. `/query` only: `/render` does not ship it (no template prints it). Computed from the rows the answer shows. The roots of a side may include its TOTAL, a formula row (`isFormula`) over its siblings: when a side has one, that row is the side's value, otherwise the non-formula roots are summed. `activo` / `pnPasivo` are simply the first / second root group (document order), not looked up by name.
 
+**`listReportRoots: true`** (contract top level, server-side; ETP-6083, the Balance Sheet). `buildAccountReportTree` gets `listRoots`: each report root ("A - ACTIVO" / "P - PATRIMONIO NETO Y PASIVO") is listed as an indent-0 row marked `isReportRoot`, its children hang under it, and a root that holds a formula child (its TOTAL) is worth that TOTAL, never the TOTAL added to the groups it totals. Read on every path that builds an account tree: `/query` (plain and period), and `/render` through `buildRenderAccountTree` (so the old viewer's exports list the roots too). Templates print no group band over an `isReportRoot` row. Without the flag a root is a container, never a row (Profit & Loss). The Java port `AccountReportTree` (com.etendoerp.go, MCP) does not list the roots, by decision.
+
 **Result split.** A query that returns `result_onthefly` (`result_onthefly_ref` for the comparison) on a node, or `own_result` / `own_result_sly` / `own_result_prev` in the period queries (the same columns in the split queries), marks the income-summary account: the amount it shows includes an unregularized result. The raw debit - credit goes through the row's sign multiplier and the row gets, in DISPLAYED sign, `result: { onTheFly, posted }` with `posted = amount - onTheFly`:
 
 - tree row: `result` (current) and `resultRef` (the comparison period) when `result_onthefly_ref` is returned;
@@ -159,3 +203,36 @@ Functional reference for the first consumer, with the client side (Columnas, the
 Tenant waiters leave the queue on abort or after `REPORT_TENANT_WAIT_TIMEOUT_MS`; either path removes the waiter without consuming a slot, preserving FIFO handoff for remaining requests. This bounds queue residence time even when a browser stays connected. It does not impose a maximum queue length for a burst of simultaneous requests.
 
 The session lookup and the report-access check of `/query` run in parallel; a session failure still wins over an access one.
+
+## Grouped listing: `tree: 'groups'` (ETP-6417)
+
+A contract that declares `tree: 'groups'` and has `sql.query` (`isGroupsTree`) is answered as a grouped listing, the first consumer being the Stock report. `buildQueryResponse` hands the `sql.query` rows to `buildGroupsQueryAnswer` (`cli/src/report-groups.js`), which groups them on the server; no other shape reads these rows. Why it is not the chart tree: those builders are accounting-shaped (fixed opening/debit/credit/closing, a debit-credit balance check, signs) and the user chooses the grouping on screen, so one leaf query plus one builder beats a SQL per grouping.
+
+**Input.** One leaf row per (warehouse, product): `warehouse_id, warehouse_name, category_id, category_name, product_id, product_value, product_name, uom, qty, unit_cost, value`, with `qty_ref, unit_cost_ref, value_ref` when comparing, and optionally `in_report` (a zero-stock leaf the request leaves out: counted only by the KPIs) and `currency`.
+
+**Request.** `groupBy`, `thenBy` (`warehouse` | `category` | `product` | `none`; unknown values are whitelisted away, a repeated dimension or `none` drops a level, an empty first level falls back to the contract's `groupBy` default), `sortBy` (`name` | `qty` | `value`) and `sortDir`, applied among siblings, and `compareDate` (its presence turns `compare` on). `groupsOptions` is the one definition for `/query` and `/render`, so a printed tree is the screen's.
+
+**Answer.** `rows` is the flat tree in display order (`node_id`, `parentId`, `indent`, `type: 'group' | 'item'`, `childCount`, `qty`, `value`, the `_ref` and variation fields, `soldOut`); unit cost is only on items. `totals` has the sums and `itemCount`; `kpis` has `stockValue`, `units`, their `_Ref`, `productCount`, `productsWithStock` (quantity different from zero), `productsWithoutStock` (exactly zero), `productsWithStockRef`, `soldOutCount` (compared > 0 and current exactly 0) and `currency`. Grouped by category alone the leaves of a product across warehouses merge into one item. Rules, KPI definitions and an example answer are in `docs/dynamic-reports.md` in `etendo_schema_forge`.
+
+**No row cap.** `runReportSql` skips `limit` for a groups contract (and `/render` skips `applyLimitToSql`): a cap would drop leaves and make the totals lie, exactly as for the chart tree. The statement timeout is the only bound.
+
+### Date validation: `invalidDateParam`
+
+`invalidDateParam(contract, params)` runs on `/query` and, through `checkRenderOrgAccess`, on `/render`, **before any SQL**. It is contract-driven: every declared `type: 'date'` parameter that the request fills must be a real `yyyy-MM-dd` calendar day (`2026-02-30` is not one), else `400 INVALID_DATE` instead of the SQL failing as a 500 `QUERY_FAILED`. A parameter declared `noFuture: true` must also not be after tomorrow on the server's clock (the day of slack keeps a client ahead of the server from being refused for its own "today"), else `400 FUTURE_DATE`. Empty or absent values are left to the contract's `required` / default rules; valid input is never touched.
+
+### `accessReportId`: a drill contract is governed as another report
+
+`assertReportAccess` runs against `reportAccessId(artifactsDir, reportId)`: the contract's `accessReportId` when it declares one (a string of the report-id shape), else the requested id; a missing or unreadable contract also falls back to the requested id (never an error, a bad contract is answered later). `/query` and `/render` both use it. The Stock drills `inventory-stock-movements` and `inventory-stock-document` declare `accessReportId: "inventory-stock-report"`, so a role that cannot open Stock cannot read its movements. Declare it on every new drill contract: an undeclared one is "outside `governed`" and passes. Deploy order matters: with an older core the key is ignored.
+
+### Render side of the groups tree
+
+`isGroupsTreeRender(contract, params)` is true only when the view sends `expandedNodeIds` or `visibleNodeIds`; then `/render` reads the contract's SQL even for a `source: 'neo'` contract (the classic viewer and every other request keep the NEO path, and `checkRenderOrgAccess` only reads `__ORGID__` for the groups render). `buildRenderGroupsTree(rows, params, contract, locale)` returns the rows on screen (`visibleNodeIds` wins, else the groups open in `expandedNodeIds`, else the whole tree) and puts the whole answer in `meta` (`groupsTotals`, `groupsKpis`, `groupsCompare`, `groupsMeasure`, `groupsGroupBy` / `groupsThenBy`, `groupsHeaders` with the dates in the comparison column headers, `groupsCurrencySymbol`, `groupsItems`). The template set is `groupsTemplateFile(format)`: `template-groups.hbs` (HTML/PDF), `template-groups-excel.hbs`, `template-groups-csv.hbs`, which live in the report's artifact directory.
+
+Two row decorators feed the templates so they only choose wording:
+
+- **`renderFlatFields(rows)`** adds the Excel/CSV columns the way the Profit & Loss export does: `group` (the top-level group the row sits in), `printCode` (product reference) and `printName` (an item under no warehouse group reads "Producto · Almacén").
+- **`renderVariation(node)`** says what the print shows for a change, as the screen does: `qtyVarKind` / `valueVarKind` (`none` | `zero` | `up` | `down`, the amount is "—" with no change). The % is not classified: the templates print `qtyVariationPct` / `valueVariationPct` as they are, the way the Profit & Loss export does (`formatCurrency` in the PDF, `round2` in Excel and CSV, empty without a base).
+
+### Template helpers: every helper must exist in core
+
+The report server (`tools/report-server/server.js`) registers helpers from **core's** `cli/src/report-html-helpers.js`, not from the functional repo's copy under `templates/reports/helpers/`. A template that calls a helper core does not define renders as an error in production while passing in a local render that uses the functional copy. Rule: **every helper a template uses must exist in core's `cli/src/report-html-helpers.js`** (`createReportHelpers`, and its string twin `JSREPORT_HELPER_SOURCES` / `buildJsreportHelpersString` for the jsreport path). Guards: `cli/test/report-stock-templates.test.js` (core: renders the three groups templates with core's helpers) and, in the functional repo, `tools/app-shell/test/report-stock-templates-core-helpers.test.js` (the helpers the Stock templates use are all defined by the published core).
