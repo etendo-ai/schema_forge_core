@@ -11,7 +11,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { handleReportQuery, buildQueryResponse, runReportSql, isChartTreeRender } from '../src/report-query.js';
+import { handleReportQuery, buildQueryResponse, runReportSql, isChartTreeRender, isGroupsTree, isGroupsTreeRender, reportAccessId, invalidDateParam, isCalendarDay } from '../src/report-query.js';
 import { buildAccountReportTree, ELEMENT_LEVEL_RANK } from '../src/report-grouping.js';
 import { maxPeriodBucketsFor } from '../src/report-periods.js';
 
@@ -783,5 +783,171 @@ describe('Balance Sheet answers (ETP-6083)', () => {
     const res = await call('balance-sheet-splitp', { pool, body: { params: { periods: '2026-01-01..2026-03-31|2025-01-01..2025-03-31|2025-10-01..2025-12-31', columns: 'total', splitBy: 'bpartner', splitNodeId: 'r129', splitSign: 'C' } } });
     assert.equal(res.status, 200, JSON.stringify(res.body));
     assert.deepEqual(res.body.rows[0].cells[0].result, { onTheFly: 40, posted: 60, sly: { onTheFly: 20, posted: 30 }, prev: { onTheFly: 0, posted: 0 } });
+  });
+});
+
+// ETP-6417 — the Stock report: a `tree: 'groups'` contract answered as a grouped listing, and a drill contract
+// that borrows another report's access.
+describe('handleReportQuery — grouped listing (tree: groups, ETP-6417)', () => {
+  const STOCK = {
+    tree: 'groups',
+    source: 'neo',
+    neo: { endpoint: '/sws/neo/stock' },
+    parameters: [
+      { name: 'orgId' }, { name: 'dateTo', type: 'date', noFuture: true }, { name: 'compareDate', type: 'date', noFuture: true }, { name: 'M_Warehouse_ID' },
+      { name: 'groupBy', default: 'warehouse' }, { name: 'thenBy', default: 'none' },
+    ],
+    sql: { query: "SELECT 'STOCK' WHERE d <= '__DATETO__'::date AND ('__ORGID__' = '' OR o = '__ORGID__') AND ('__M_WAREHOUSE_ID__' = '' OR w = '__M_WAREHOUSE_ID__')" },
+  };
+  const LEAVES = [
+    { warehouse_id: 'w1', warehouse_name: 'Alpha', category_id: 'c1', category_name: 'Drinks', product_id: 'p1', product_value: 'SK-1', product_name: 'Water', uom: 'Unit', qty: '10', unit_cost: '2.5', value: '25.00', qty_ref: null, unit_cost_ref: null, value_ref: null },
+    { warehouse_id: 'w2', warehouse_name: 'Beta', category_id: 'c1', category_name: 'Drinks', product_id: 'p1', product_value: 'SK-1', product_name: 'Water', uom: 'Unit', qty: '4', unit_cost: '2.5', value: '10.00', qty_ref: null, unit_cost_ref: null, value_ref: null },
+  ];
+  const stockCall = (params, extra = {}) => call('stock', { pool: fakePool({ STOCK: LEAVES }), body: { params: { dateTo: '2026-11-30', orgId: 'O1', ...params }, ...extra }, ...extra.call });
+
+  before(() => {
+    writeContract('stock', STOCK);
+    writeContract('stock-moves', { accessReportId: 'stock', parameters: [{ name: 'orgId' }], sql: { query: "SELECT 'MOVES' WHERE ('__ORGID__' = '' OR o = '__ORGID__')" } });
+  });
+
+  it('answers a tree of shape groups, the leaf rows read as numbers', async () => {
+    const res = await stockCall({});
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.equal(res.body.kind, 'tree');
+    assert.equal(res.body.shape, 'groups');
+    assert.equal(res.body.groupBy, 'warehouse'); // the contract's own default
+    assert.deepEqual(res.body.rows.map((r) => [r.type, r.name, r.qty, r.value]), [
+      ['group', 'Alpha', 10, 25], ['item', 'Water', 10, 25], ['group', 'Beta', 4, 10], ['item', 'Water', 4, 10],
+    ]);
+    assert.deepEqual([res.body.totals.qty, res.body.totals.value, res.body.kpis.productCount], [14, 35, 1]);
+  });
+
+  it('the request picks the grouping, and an unknown value never changes the SQL', async () => {
+    const res = await stockCall({ groupBy: 'product', thenBy: 'warehouse' });
+    assert.deepEqual([res.body.groupBy, res.body.thenBy], ['product', 'warehouse']);
+    assert.deepEqual(res.body.rows.map((r) => r.name), ['Water', 'Alpha', 'Drinks', 'Beta', 'Drinks']); // the leaf is named by the dimension not grouped
+    const odd = await stockCall({ groupBy: "x'; DROP TABLE m_transaction; --" });
+    assert.equal(odd.status, 200);
+    assert.equal(odd.body.groupBy, 'none'); // not a dimension: no grouping, nothing from it is spliced anywhere
+    assert.ok(!odd.pool.queries.some((q) => q.includes('DROP TABLE')));
+  });
+
+  it('substitutes the declared params and strips the blank ones, multi values as an IN list', async () => {
+    const res = await stockCall({ M_Warehouse_ID: 'w1,w2' });
+    const sql = res.pool.queries.find((q) => q.includes('STOCK'));
+    assert.match(sql, /<= '2026-11-30'::date/);
+    assert.match(sql, /w IN \('w1','w2'\)/);
+    const blank = await stockCall({});
+    assert.ok(!blank.pool.queries.find((q) => q.includes('STOCK')).includes('__M_WAREHOUSE_ID__'));
+  });
+
+  it('a date that cannot be a date is a 400 INVALID_DATE (not a failed query), and the SQL never runs', async () => {
+    for (const bad of ['2026-02-30', "2026-11-30'; DROP TABLE x; --", '30/11/2026', 'yesterday']) {
+      const res = await stockCall({ dateTo: bad });
+      assert.equal(res.status, 400, bad);
+      assert.equal(res.body.code, 'INVALID_DATE', bad);
+      assert.ok(!res.pool.queries.some((q) => q.includes('STOCK')), bad);
+    }
+    const cmp = await stockCall({ compareDate: '2026-13-01' });
+    assert.deepEqual([cmp.status, cmp.body.code], [400, 'INVALID_DATE']);
+    // A valid day, and a blank optional one, are untouched.
+    assert.equal((await stockCall({ compareDate: '' })).status, 200);
+    assert.equal((await stockCall({ dateTo: '2024-02-29' })).status, 200);
+  });
+
+  it('a date declared noFuture later than tomorrow is a 400 FUTURE_DATE; today is fine', async () => {
+    const res = await stockCall({ dateTo: '2999-01-01' });
+    assert.deepEqual([res.status, res.body.code], [400, 'FUTURE_DATE']);
+    assert.ok(!res.pool.queries.some((q) => q.includes('STOCK')));
+  });
+
+  it('never caps the leaf rows with a LIMIT', async () => {
+    const res = await stockCall({}, { limit: 5 });
+    assert.equal(res.status, 200);
+    assert.ok(!res.pool.queries.find((q) => q.includes('STOCK')).includes('LIMIT'));
+    // The listing path of any other contract still caps.
+    const ledger = await call('ledger', { body: { limit: 5 } });
+    assert.match(ledger.pool.queries.find((q) => q.includes('LEDGER')), /LIMIT 5$/);
+  });
+
+  it('runs the org check, as every report that reads __ORGID__', async () => {
+    const pool = fakePool({ STOCK: LEAVES });
+    const denied = await call('stock', { pool, roleOrgs: ['OTHER'], body: { params: { dateTo: '2026-11-30', orgId: 'O1' } } });
+    assert.equal(denied.status, 403);
+    assert.equal(denied.body.code, 'ORG_ACCESS_DENIED');
+    assert.ok(!pool.queries.some((q) => q.includes('STOCK')));
+  });
+
+  it('a contract with `accessReportId` is governed as that report, before any SQL', async () => {
+    const reportAccess = { governed: ['stock'], reportAccess: {} };
+    const pool = fakePool({ MOVES: [] });
+    const denied = await handleReportQuery(
+      { reportId: 'stock-moves', headers: { cookie: COOKIE, 'x-go-csrf': CSRF }, method: 'POST', body: { params: { orgId: 'O1' } } },
+      { artifactsDir, etendoBase: 'x', createPool: () => pool, fetchImpl: sessionFetch({ reportAccess }) },
+    );
+    assert.equal(denied.status, 403);
+    assert.equal(denied.body.code, 'REPORT_ACCESS_DENIED');
+    assert.equal(pool.queries.length, 0);
+    const granted = await handleReportQuery(
+      { reportId: 'stock-moves', headers: { cookie: COOKIE, 'x-go-csrf': CSRF }, method: 'POST', body: { params: { orgId: 'O1' } } },
+      { artifactsDir, etendoBase: 'x', createPool: () => fakePool({ MOVES: [{ a: 1 }] }), fetchImpl: sessionFetch({ reportAccess: { governed: ['stock'], reportAccess: { stock: 'FULL' } } }) },
+    );
+    assert.equal(granted.status, 200);
+    assert.deepEqual(granted.body.rows, [{ a: 1 }]);
+  });
+
+  it('reportAccessId falls back to the requested id for anything it cannot read', () => {
+    assert.equal(reportAccessId(artifactsDir, 'stock-moves'), 'stock');
+    assert.equal(reportAccessId(artifactsDir, 'stock'), 'stock');
+    assert.equal(reportAccessId(artifactsDir, 'does-not-exist'), 'does-not-exist');
+    assert.equal(reportAccessId(artifactsDir, '../etc'), '../etc');
+    assert.equal(reportAccessId(artifactsDir, undefined), undefined);
+  });
+
+  it('isGroupsTree needs the key and a query; the render takes it only with the view\'s nodes', () => {
+    assert.equal(isGroupsTree(STOCK), true);
+    assert.equal(isGroupsTree({ ...STOCK, tree: 'chart' }), false);
+    assert.equal(isGroupsTree({ tree: 'groups' }), false);
+    assert.equal(isGroupsTreeRender(STOCK, { expandedNodeIds: 'a' }), true);
+    assert.equal(isGroupsTreeRender(STOCK, { expandedNodeIds: 'none' }), true);
+    assert.equal(isGroupsTreeRender(STOCK, { visibleNodeIds: 'a,b' }), true);
+    assert.equal(isGroupsTreeRender(STOCK, { expandedNodeIds: '' }), false); // what the old viewer sends
+    assert.equal(isGroupsTreeRender(STOCK, {}), false);
+    assert.equal(isGroupsTreeRender({ ...STOCK, tree: undefined }, { expandedNodeIds: 'a' }), false);
+  });
+
+  it('buildQueryResponse leaves every other contract alone', () => {
+    const out = buildQueryResponse({ sql: { query: 'x' } }, {}, { rows: [{ a: 1 }], openingRows: null });
+    assert.deepEqual(out, { kind: 'rows', rows: [{ a: 1 }], openingRows: null });
+  });
+
+  it('runReportSql with a groups contract keeps the SQL uncapped even when asked for a limit', async () => {
+    const pool = fakePool({ STOCK: LEAVES });
+    await runReportSql(pool, STOCK, { clientId: 'C1', params: { dateTo: '2026-11-30' }, limit: 3 });
+    assert.ok(!pool.queries[0].includes('LIMIT'));
+  });
+});
+
+describe('invalidDateParam — contract-driven date validation (ETP-6417)', () => {
+  const contract = { parameters: [{ name: 'dateTo', type: 'date' }, { name: 'asOf', type: 'date', noFuture: true }, { name: 'note', type: 'text' }] };
+  const now = new Date(2026, 11, 1, 12);
+
+  it('isCalendarDay accepts real days only', () => {
+    assert.ok(isCalendarDay('2028-02-29'));
+    for (const bad of ['2027-02-29', '2026-02-30', '2026-13-01', '2026-1-1', "2026-01-01'", '', null, 20260101]) assert.ok(!isCalendarDay(bad), String(bad));
+  });
+
+  it('refuses a malformed date param, leaves a valid, blank or absent one and every non-date param alone', () => {
+    assert.equal(invalidDateParam(contract, { dateTo: '2026-02-30' }, now).body.code, 'INVALID_DATE');
+    assert.equal(invalidDateParam(contract, { dateTo: '2026-12-31' }, now), null); // a future day is fine unless noFuture
+    assert.equal(invalidDateParam(contract, { dateTo: '', note: "'; --" }, now), null);
+    assert.equal(invalidDateParam(contract, {}, now), null);
+    assert.equal(invalidDateParam({}, { dateTo: 'x' }, now), null);
+  });
+
+  it('noFuture refuses a day after tomorrow and keeps a day of slack for a client ahead of the server', () => {
+    assert.equal(invalidDateParam(contract, { asOf: '2026-12-03' }, now).body.code, 'FUTURE_DATE');
+    assert.equal(invalidDateParam(contract, { asOf: '2026-12-02' }, now), null);
+    assert.equal(invalidDateParam(contract, { asOf: '2026-12-01' }, now), null);
   });
 });

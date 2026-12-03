@@ -22,7 +22,7 @@
  * caller's job, because each engine owns its own pool.
  */
 
-import { pickLabel } from './report-i18n.js';
+import { docTypeLabel, pickLabel } from './report-i18n.js';
 
 /**
  * Strips binary floating-point accumulation noise from an amount, without
@@ -350,6 +350,25 @@ export function balanceFields(contract, rows, { periods = false, compare = false
 }
 
 /**
+ * ETP-6083 (QA CP-4): with `listRoots` (the contract's `listReportRoots`) each root is a row, the report's
+ * top level (Balance Sheet: "A - ACTIVO" / "P - PATRIMONIO NETO Y PASIVO"). A root that holds a formula child
+ * (its TOTAL, e.g. "TOTAL ACTIVO (A + B)") IS that total: the plain roll-up would add the TOTAL to the headings
+ * it totals and show the side twice. Same rule as buildBalanceBlock. Takes the resolved roots, sets their
+ * amounts, and returns the ids of the listed roots (none without `listRoots`).
+ */
+function listedRootIds(roots, listRoots, isFormulaNode) {
+  if (!listRoots) return new Set();
+  for (const root of roots) {
+    const total = root.children.find(isFormulaNode);
+    if (total) {
+      Object.assign(root, { raw: total.raw, raw_ref: total.raw_ref, amount: total.amount, amount_ref: total.amount_ref,
+        reset: false, reset_ref: false });
+    }
+  }
+  return new Set(roots.map((r) => r.node_id));
+}
+
+/**
  * Builds the indented account-report tree Profit & Loss AND Balance Sheet render
  * (ETP-4899), mirroring Classic's `AccountTree` engine (`GeneralAccountingReports`) —
  * the SAME Java class drives both reports, differing only in which `C_ACCT_RPT`
@@ -408,7 +427,7 @@ export function balanceFields(contract, rows, { periods = false, compare = false
  * output is unaffected by this addition.
  */
 export function buildAccountReportTree(nodeRows, operandRows, options = {}) {
-  const { accountLevel = 'S', showOnlyWithValue = false } = options;
+  const { accountLevel = 'S', showOnlyWithValue = false, listRoots = false } = options;
   // ETP-6080: when given, the set of EXPANDED node ids replaces the level
   // cutoff — a node is listed when its parent is expanded (the report's root
   // container always is). Used by the exports to print what the interactive
@@ -520,6 +539,7 @@ export function buildAccountReportTree(nodeRows, operandRows, options = {}) {
     return node;
   };
   for (const node of byId.values()) resolve(node);
+  const rootIds = listedRootIds(roots, listRoots, isFormulaNode);
 
   const cutoffRank = ELEMENT_LEVEL_RANK[accountLevel] ?? ELEMENT_LEVEL_RANK.S;
   const out = [];
@@ -553,6 +573,8 @@ export function buildAccountReportTree(nodeRows, operandRows, options = {}) {
         isFormula: isFormulaNode(node),
         group: node.group_name,
         isGroupStart,
+        // A listed report root carries its group's name and total, so a template prints no group band over it.
+        ...(rootIds.has(node.node_id) && { isReportRoot: true }),
         // ETP-6080: the nearest LISTED ancestor (a row hidden by
         // showOnlyWithValue is skipped), so a client can fold the rows; and
         // the branch's effective sign the amounts were computed with.
@@ -576,8 +598,8 @@ export function buildAccountReportTree(nodeRows, operandRows, options = {}) {
       if (!step.descend) return;
       childParentId = step.childParentId;
     }
-    // The report's root node is a container (the accounting report's own node),
-    // never a row — so its children start the visible tree at indent 0.
+    // The report's root node is a container (the accounting report's own node), never a row — so its
+    // children start the visible tree at indent 0. With `listRoots` (ETP-6083) the root is the top row instead.
     const sortedChildren = [...node.children].sort(byPath);
     for (const child of sortedChildren) {
       visit(child, isRoot ? 0 : indent + 1, false, underReset || node.reset,
@@ -586,7 +608,7 @@ export function buildAccountReportTree(nodeRows, operandRows, options = {}) {
   };
   // toSorted (not sort): `roots` is a view into the caller's node list —
   // mutating it in place would silently reorder data the caller still holds.
-  for (const root of roots.toSorted(byPath)) visit(root, 0, true);
+  for (const root of roots.toSorted(byPath)) visit(root, 0, !listRoots);
   // The first row never flips `isGroupStart` (there's no previous row to
   // differ from) — but a report with more than one `c_acct_rpt_group` (Balance
   // Sheet's "Activo"/"Patrimonio Neto y Pasivo") still needs its very first
@@ -735,8 +757,8 @@ function nearestVisibleParents(row, rowById) {
  * shape still gets the range total.
  */
 export function buildPeriodAccountTree(nodeRows, operandRows, periodRows, opts = {}) {
-  const { periods = [], accountLevel = 'S', showOnlyWithValue = false, expandedNodeIds, trend = false, comparedPeriods = Infinity } = opts;
-  const treeOpts = { accountLevel, showOnlyWithValue: false, expandedNodeIds };
+  const { periods = [], accountLevel = 'S', showOnlyWithValue = false, expandedNodeIds, trend = false, comparedPeriods = Infinity, listRoots = false } = opts;
+  const treeOpts = { accountLevel, showOnlyWithValue: false, expandedNodeIds, listRoots };
   const runs = runPeriodTrees(nodeRows, operandRows, periods, amountsByPeriodIdx(periodRows), treeOpts);
   if (!runs.length) return [];
 
@@ -811,6 +833,7 @@ export function buildRenderAccountTree(rows, operandRows, params = {}, contract 
       showOnlyWithValue: params.showOnlyAccountsWithValue === 'true',
       expandedNodeIds: parseExpandedNodeIds(params.expandedNodeIds),
       trend: contract.trend === 'result',
+      listRoots: contract.listReportRoots === true,
     });
     return selectPeriodMode(tree, period.compareMode || 'none');
   }
@@ -818,6 +841,7 @@ export function buildRenderAccountTree(rows, operandRows, params = {}, contract 
     accountLevel: params.accountLevel || 'S',
     showOnlyWithValue: params.showOnlyAccountsWithValue === 'true',
     expandedNodeIds: parseExpandedNodeIds(params.expandedNodeIds),
+    listRoots: contract.listReportRoots === true,
   });
   return addVariation(tree, { compare: params.compareTo === 'true', trend: contract.trend === 'result' });
 }
@@ -1057,4 +1081,358 @@ function pickVisibleNodes(rows, ids) {
     depth.set(r.node_id, indent);
     return { ...r, parentId: parent ? parent.node_id : null, indent, indentClass: `ind-${Math.min(indent, 6)}` };
   });
+}
+
+// ---------------------------------------------------------------------------
+// ETP-6513: the Journal list (entries with their lines). The interactive view
+// imports these same functions and `/render` applies them to the export, so
+// what is on screen and what is printed cannot disagree.
+// ---------------------------------------------------------------------------
+
+/**
+ * The calendar day of a SQL `date`. `pg` turns it into a Date at the server's local midnight and
+ * JSON sends that in UTC, so east of UTC it reads as the day before ("2026-01-04T23:00:00.000Z" for
+ * 5 January in Madrid). Rounding to the nearest UTC day gives the right day for any server offset
+ * under 12 hours. A plain `yyyy-MM-dd` passes through.
+ */
+export function sqlDateDay(raw) {
+  if (!raw) return '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(String(raw))) return String(raw);
+  const time = raw instanceof Date ? raw.getTime() : Date.parse(String(raw));
+  if (Number.isNaN(time)) return String(raw).slice(0, 10);
+  return new Date(time + 12 * 3600 * 1000).toISOString().slice(0, 10);
+}
+
+/** One entry is one (fact_acct_group_id, day): a cost adjustment posted on two dates is two entries, each balanced. */
+export const journalEntryKey = (row) => `${row.fact_acct_group_id}|${sqlDateDay(row.dateacct)}`;
+
+const amountOf = (v) => Number(v) || 0;
+
+/**
+ * Journal rows (one per line, in SQL order) -> entries in first-seen order. Each entry carries its
+ * header fields, its lines, its debit and credit totals and `balanced` (debit = credit).
+ */
+export function toJournalEntries(rows = []) {
+  const byKey = new Map();
+  for (const row of rows) {
+    const key = journalEntryKey(row);
+    let entry = byKey.get(key);
+    if (!entry) {
+      entry = {
+        key, factAcctGroupId: row.fact_acct_group_id, date: sqlDateDay(row.dateacct), entryNo: row.entry_no ?? null,
+        documentType: row.document_type || '', docBaseType: row.docbasetype || null, isReturn: row.isreturn || null,
+        documentNo: row.documentno || '', family: row.entry_family || 'other', bpName: '',
+        description: row.entry_description || '', lines: [], debit: 0, credit: 0,
+      };
+      byKey.set(key, entry);
+    }
+    entry.lines.push(row);
+    entry.debit += amountOf(row.amtacctdr);
+    entry.credit += amountOf(row.amtacctcr);
+    if (!entry.bpName && row.bpname) entry.bpName = row.bpname;
+  }
+  return [...byKey.values()].map((e) => {
+    const debit = cleanAmount(e.debit);
+    const credit = cleanAmount(e.credit);
+    return { ...e, debit, credit, balanced: Math.abs(debit - credit) < BALANCE_TOLERANCE };
+  });
+}
+
+/** The ways the Journal list can be grouped (`''` = not grouped). */
+export const JOURNAL_GROUPINGS = ['', 'day', 'month', 'family'];
+
+const groupKeyOf = { day: (e) => e.date, month: (e) => e.date.slice(0, 7), family: (e) => e.family };
+
+/**
+ * Entries -> `[{ key, entries, debit, credit }]`, one group per day / month / family in order of
+ * first appearance (so a date-sorted list gives date-ordered groups). Not grouped = one group, key ''.
+ */
+export function groupJournalEntries(entries, by = '') {
+  const keyOf = groupKeyOf[by] || (() => '');
+  const groups = new Map();
+  for (const entry of entries) {
+    const key = keyOf(entry);
+    if (!groups.has(key)) groups.set(key, { key, entries: [], debit: 0, credit: 0 });
+    const group = groups.get(key);
+    group.entries.push(entry);
+    group.debit += entry.debit;
+    group.credit += entry.credit;
+  }
+  return [...groups.values()].map((g) => ({ ...g, debit: cleanAmount(g.debit), credit: cleanAmount(g.credit) }));
+}
+
+/** The label of a group: the family's contract option label, a long month name or a numeric day. */
+export function journalGroupLabel(by, key, contract = {}, locale = 'en_US') {
+  if (by === 'family') {
+    const option = (contract.parameters || []).find((p) => p.name === 'entryFamily')?.options?.find((o) => o.value === key);
+    return option ? pickLabel(option.label, locale, key) : key;
+  }
+  const lang = String(locale).replace('_', '-');
+  // UTC on both sides: a yyyy-MM(-dd) key never shifts a day whatever the host's timezone.
+  if (by === 'month' && /^\d{4}-\d{2}$/.test(key)) {
+    return new Intl.DateTimeFormat(lang, { month: 'long', year: 'numeric', timeZone: 'UTC' }).format(new Date(`${key}-01T00:00:00Z`));
+  }
+  if (by === 'day' && /^\d{4}-\d{2}-\d{2}$/.test(key)) {
+    return new Intl.DateTimeFormat(lang, { day: '2-digit', month: '2-digit', year: 'numeric', timeZone: 'UTC' }).format(new Date(`${key}T00:00:00Z`));
+  }
+  return key;
+}
+
+/**
+ * The entries whose number, document number, contact, description, document type or total contain
+ * `text`. An amount matches written plain (`1234.5`, `1234,50`) or as `formatAmount` prints it.
+ */
+export function searchJournalEntries(entries, text, formatAmount = null) {
+  const needle = String(text || '').trim().toLowerCase();
+  if (!needle) return entries;
+  const amountTexts = (n) => {
+    const fixed = n.toFixed(2);
+    return [String(n), fixed, fixed.replace('.', ','), ...(formatAmount ? [formatAmount(n)] : [])];
+  };
+  return entries.filter((e) => [e.entryNo, e.documentNo, e.bpName, e.description, e.documentType, ...amountTexts(e.debit)]
+    .some((v) => v != null && String(v).toLowerCase().includes(needle)));
+}
+
+/** The sort keys of the Journal list. `entry` sorts by number, ties (two fiscal years) by date. */
+export const JOURNAL_SORTS = ['date', 'entry'];
+
+/** A stable sort of the entries by `date` (then number) or `entry` (then date); `desc` reverses it. */
+export function sortJournalEntries(entries, by = 'date', dir = 'asc') {
+  const num = (e) => (e.entryNo == null ? Number.MAX_SAFE_INTEGER : Number(e.entryNo));
+  const byDate = (a, b) => a.date.localeCompare(b.date);
+  const byNo = (a, b) => num(a) - num(b);
+  const [first, second] = by === 'entry' ? [byNo, byDate] : [byDate, byNo];
+  const sign = dir === 'desc' ? -1 : 1;
+  return entries.map((e, i) => [e, i])
+    .sort(([a, ia], [b, ib]) => sign * (first(a, b) || second(a, b)) || ia - ib)
+    .map(([e]) => e);
+}
+
+/** `expandedEntries` for "every entry open" / "every entry closed"; anything else is a comma-joined key list. */
+export const JOURNAL_EXPAND_ALL = 'all';
+export const JOURNAL_EXPAND_NONE = 'none';
+
+const keyList = (value) => String(value).split(',').map((k) => k.trim()).filter(Boolean);
+
+/**
+ * What a Journal RENDER prints, from the interactive view's params; null when the view did not send
+ * `expandedEntries` (the old viewer), so its export renders exactly as before.
+ * - `entryKeys`: comma-joined keys of the entries shown (sent only when a search narrows the list).
+ * - `expandedEntries`: `all` | `none` | comma-joined keys of the open entries.
+ * - `entrySort`: `date` | `entry`, optionally `:desc`. `entryGroupBy`: `day` | `month` | `family`.
+ * Returns `{ by, groups: [{ key, label, entries: [{ ...entry, expanded }], debit, credit }], totals }`.
+ */
+export function buildRenderJournal(rows, params = {}, contract = {}, locale = 'en_US') {
+  if (params.expandedEntries === undefined || params.expandedEntries === null || params.expandedEntries === '') return null;
+  const [sortBy, sortDir] = String(params.entrySort || 'date').split(':');
+  let entries = sortJournalEntries(toJournalEntries(rows), JOURNAL_SORTS.includes(sortBy) ? sortBy : 'date', sortDir);
+  if (params.entryKeys) {
+    const shown = new Set(keyList(params.entryKeys));
+    entries = entries.filter((e) => shown.has(e.key));
+  }
+  const expanded = params.expandedEntries;
+  // `none` needs no case of its own: no entry key equals it (keys are `group|day`), so nothing is open.
+  const open = expanded === JOURNAL_EXPAND_ALL ? null : new Set(keyList(expanded));
+  const marked = entries.map((e) => ({ ...e, expanded: open === null || open.has(e.key) }));
+  const by = JOURNAL_GROUPINGS.includes(params.entryGroupBy) ? params.entryGroupBy : '';
+  const groups = groupJournalEntries(marked, by).map((g) => ({ ...g, label: by ? journalGroupLabel(by, g.key, contract, locale) : '' }));
+  const debit = cleanAmount(marked.reduce((s, e) => s + e.debit, 0));
+  const credit = cleanAmount(marked.reduce((s, e) => s + e.credit, 0));
+  return { by, groups, totals: { debit, credit, entries: marked.length, unbalanced: marked.filter((e) => !e.balanced).length } };
+}
+
+// ---------------------------------------------------------------------------
+// General Ledger (ETP-6512): one block per account, its lines with a running balance
+// ---------------------------------------------------------------------------
+
+/** The ways the lines of one account can be grouped (`''` = not grouped) and the row field each reads. */
+export const LEDGER_GROUPINGS = ['', 'bpartner', 'product', 'project', 'costcenter'];
+const LEDGER_GROUP_FIELD = { bpartner: 'bpname', product: 'productname', project: 'projectname', costcenter: 'costcentername' };
+const LEDGER_ROW_TO_LINE = { bpname: 'bpName', productname: 'productName', projectname: 'projectName', costcentername: 'costCenterName' };
+
+/** The sort keys of the lines: `date` keeps the SQL order; `amount` sorts by |debit - credit|, largest first. */
+export const LEDGER_SORTS = ['date', 'amount'];
+
+/** `expandedAccounts` for "every account open" / "every account closed"; anything else is a comma-joined code list. */
+export const LEDGER_EXPAND_ALL = 'all';
+export const LEDGER_EXPAND_NONE = 'none';
+
+function toLedgerLine(row, index, locale) {
+  const debit = amountOf(row.amtacctdr);
+  const credit = amountOf(row.amtacctcr);
+  // As printed, so a search matches what the screen and the export show.
+  const documentType = docTypeLabel(row.docbasetype, row.isreturn, row.document_type || '', locale);
+  const documentNo = row.documentno || '';
+  const bpName = row.bpname || '';
+  const description = row.description || '';
+  return {
+    index, factAcctGroupId: row.fact_acct_group_id, date: sqlDateDay(row.dateacct), entryNo: row.entry_no ?? null,
+    documentType, docBaseType: row.docbasetype || null, isReturn: row.isreturn || null, documentNo, description, bpName,
+    // The two printed cells: the document (type and number) and the detail (contact and description).
+    document: [documentType, documentNo].filter(Boolean).join(' '), detail: [bpName, description].filter(Boolean).join(' · '),
+    productName: row.productname || '', projectName: row.projectname || '', costCenterName: row.costcentername || '',
+    tableId: row.ad_table_id ?? null, recordId: row.record_id ?? null, debit, credit, amount: debit - credit,
+  };
+}
+
+/** Lines + their opening -> the block a template prints: each line's running balance, the period sums, the closing. */
+function ledgerBlock(lines, opening) {
+  let running = opening.total;
+  let debit = 0;
+  let credit = 0;
+  const withRunning = lines.map((line) => {
+    // Raw accumulator, cleaned once per displayed value (see buildNestedGroups).
+    running += line.amount;
+    debit += line.debit;
+    credit += line.credit;
+    return { ...line, runningBalance: cleanAmount(running) };
+  });
+  return {
+    opening, lines: withRunning, debit: cleanAmount(debit), credit: cleanAmount(credit), movement: cleanAmount(debit - credit),
+    closing: {
+      amtacctdr: cleanAmount(opening.amtacctdr + debit),
+      amtacctcr: cleanAmount(opening.amtacctcr + credit),
+      total: cleanAmount(opening.total + debit - credit),
+    },
+  };
+}
+
+// Plain `<`, as PostgreSQL's C collation orders the codes in the main query.
+const byCode = (a, b) => (a.value < b.value ? -1 : Number(a.value > b.value));
+
+/** Accounts that only have an opening balance (no line in the period), for `includeZero`. */
+function openingOnlyAccounts(openingRows, known) {
+  const found = new Map();
+  for (const r of openingRows || []) {
+    const value = r.value || '';
+    if (!known.has(value) && !found.has(value)) found.set(value, { value, name: r.name || '', accountId: r.account_id ?? null, lines: [] });
+  }
+  return [...found.values()].filter((a) => Math.abs(foldOpeningBalance(openingRows, a.value).total) >= BALANCE_TOLERANCE);
+}
+
+/**
+ * Ledger rows (SQL order: account code, then date) + `openingQuery` rows -> one account per code, in code
+ * order: `{ key, value, name, accountId, opening, lines, debit, credit, closing }`. Every line carries its
+ * running balance from the opening. `includeZero` adds the accounts with an opening balance and no line.
+ * `locale` is the language of each line's document type (`docTypeLabel`).
+ */
+export function toLedgerAccounts(rows = [], openingRows = [], { includeZero = false, locale = 'en_US' } = {}) {
+  const byValue = new Map();
+  rows.forEach((row, i) => {
+    const value = row.value || '';
+    if (!byValue.has(value)) byValue.set(value, { value, name: row.name || '', accountId: row.account_id ?? null, lines: [] });
+    byValue.get(value).lines.push(toLedgerLine(row, i, locale));
+  });
+  const accounts = [...byValue.values(), ...(includeZero ? openingOnlyAccounts(openingRows, byValue) : [])].sort(byCode);
+  return accounts.map((a) => ({
+    key: a.value, value: a.value, name: a.name, accountId: a.accountId,
+    ...ledgerBlock(a.lines, foldOpeningBalance(openingRows, a.value)),
+  }));
+}
+
+/** An amount as a user may type it: plain, two decimals with a point or a comma, grouped either way. */
+function amountTexts(n) {
+  const fixed = Math.abs(n).toFixed(2);
+  const [int, dec] = fixed.split('.');
+  // Thousands groups from the right, without a regex (Sonar S5852).
+  const groups = [];
+  for (let end = int.length; end > 0; end -= 3) groups.unshift(int.slice(Math.max(0, end - 3), end));
+  const grouped = (sep) => groups.join(sep);
+  return [String(Math.abs(n)), fixed, `${int},${dec}`, `${grouped('.')},${dec}`, `${grouped(',')}.${dec}`];
+}
+
+const lineMatches = (line, needle) => [line.entryNo, line.documentNo, line.bpName, line.description, line.documentType, line.date,
+  ...amountTexts(line.amount)].some((v) => v != null && String(v).toLowerCase().includes(needle));
+
+/**
+ * One account's lines as the screen shows them, in `groups` (one group, key '', when not grouped):
+ * - grouped, each group has its own opening (the account's opening for that contact / product / ...)
+ *   and its own running balance, as the old grouped export;
+ * - `needle` hides the lines that do not contain it, unless the account's code or name does; the running
+ *   balance and the sums stay the real ones, a search only hides lines;
+ * - `sort: 'amount'` orders by |amount| and blanks the running balance, meaningless out of date order.
+ * Null when the search leaves the account with no line.
+ */
+function shapeLedgerAccount(account, openingRows, { by, sort, needle }) {
+  const field = LEDGER_GROUP_FIELD[by];
+  const blocks = field ? ledgerGroups(account, openingRows, field) : [{ ...account, key: '' }];
+  const accountMatches = !needle || `${account.value} ${account.name}`.toLowerCase().includes(needle);
+  const groups = blocks
+    .map((g) => ({ ...g, lines: sortLedgerLines(accountMatches ? g.lines : g.lines.filter((l) => lineMatches(l, needle)), sort) }))
+    .filter((g) => accountMatches || g.lines.length > 0);
+  if (groups.length === 0 && !accountMatches) return null;
+  const { lines, ...block } = account; // the lines travel inside `groups`, once
+  return { ...block, groups };
+}
+
+function ledgerGroups(account, openingRows, field) {
+  const byKey = new Map();
+  for (const line of account.lines) {
+    const key = line[LEDGER_ROW_TO_LINE[field]] || '';
+    if (!byKey.has(key)) byKey.set(key, []);
+    byKey.get(key).push(line);
+  }
+  // A contact / product / ... with an opening balance and no line in the period keeps its group, so the groups add up to the account.
+  for (const r of openingRows || []) {
+    if ((r.value || '') === account.value && !byKey.has(r[field] || '')) byKey.set(r[field] || '', []);
+  }
+  return [...byKey.entries()]
+    .map(([key, lines]) => ({ key, ...ledgerBlock(lines, foldOpeningBalance(openingRows, account.value, field, key)) }))
+    .filter((g) => g.lines.length > 0 || Math.abs(g.opening.total) >= BALANCE_TOLERANCE);
+}
+
+function sortLedgerLines(lines, sort) {
+  if (sort !== 'amount') return lines;
+  return [...lines]
+    .sort((a, b) => Math.abs(b.amount) - Math.abs(a.amount) || a.index - b.index)
+    .map((l) => ({ ...l, runningBalance: null }));
+}
+
+/**
+ * The accounts as the screen shows them: `{ by, sort, accounts: [{ ...account, groups }], totals }`.
+ * `options`: `search` (text), `sort` (`date` | `amount`), `groupBy` (one of LEDGER_GROUPINGS).
+ * The totals add up the accounts shown: their opening, period and closing amounts.
+ */
+export function shapeLedger(accounts, openingRows = [], { search = '', sort = 'date', groupBy = '' } = {}) {
+  const by = LEDGER_GROUPINGS.includes(groupBy) ? groupBy : '';
+  const order = LEDGER_SORTS.includes(sort) ? sort : 'date';
+  const needle = String(search || '').trim().toLowerCase();
+  const shown = accounts.map((a) => shapeLedgerAccount(a, openingRows, { by, sort: order, needle })).filter(Boolean);
+  const sum = (pick) => cleanAmount(shown.reduce((s, a) => s + pick(a), 0));
+  return {
+    by, sort: order, accounts: shown,
+    totals: {
+      accounts: shown.length, opening: sum((a) => a.opening.total), debit: sum((a) => a.debit),
+      credit: sum((a) => a.credit), closing: sum((a) => a.closing.total),
+    },
+  };
+}
+
+/** The label of a group of lines; a line with no contact / product / ... reads the contract's `ledgerNoValue`. */
+export function ledgerGroupLabel(key, contract = {}, locale = 'en_US') {
+  return key || pickLabel(contract.labels?.ledgerNoValue, locale, '—');
+}
+
+/**
+ * What a General Ledger RENDER prints, from the interactive view's params; null when the view did not send
+ * `expandedAccounts` (the old viewer), so its export renders exactly as before.
+ * - `expandedAccounts`: `all` | `none` | comma-joined codes of the open accounts.
+ * - `ledgerSearch`, `ledgerSort` (`date` | `amount`), `ledgerGroupBy`, `includeZero`: as `shapeLedger`.
+ */
+export function buildRenderLedger(rows, openingRows = [], params = {}, contract = {}, locale = 'en_US') {
+  const expanded = params.expandedAccounts;
+  if (expanded === undefined || expanded === null || expanded === '') return null;
+  const accounts = toLedgerAccounts(rows, openingRows, { includeZero: params.includeZero === 'true' || params.includeZero === true, locale });
+  const ledger = shapeLedger(accounts, openingRows, { search: params.ledgerSearch, sort: params.ledgerSort, groupBy: params.ledgerGroupBy });
+  // `none` needs no case of its own: no account code equals it, so nothing is open.
+  const open = expanded === LEDGER_EXPAND_ALL ? null : new Set(keyList(expanded));
+  return {
+    ...ledger,
+    accounts: ledger.accounts.map((a) => ({
+      ...a, expanded: open === null || open.has(a.key),
+      // What a flat export (xlsx / csv) prints per account: its lines, or one row with its sums.
+      showLines: (open === null || open.has(a.key)) && a.groups.some((g) => g.lines.length > 0),
+      groups: a.groups.map((g) => ({ ...g, label: ledger.by ? ledgerGroupLabel(g.key, contract, locale) : '' })),
+    })),
+  };
 }

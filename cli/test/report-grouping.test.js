@@ -26,6 +26,18 @@ import {
   buildChartAccountTree,
   buildRenderChartTree,
   hasTrialBalanceActivity,
+  sqlDateDay,
+  journalEntryKey,
+  toJournalEntries,
+  groupJournalEntries,
+  journalGroupLabel,
+  searchJournalEntries,
+  sortJournalEntries,
+  buildRenderJournal,
+  toLedgerAccounts,
+  shapeLedger,
+  ledgerGroupLabel,
+  buildRenderLedger,
 } from '../src/report-grouping.js';
 
 const DIMENSION_CONTRACT = {
@@ -294,7 +306,7 @@ describe('foldAggregateRows / resolveGrouping — is_root survives the fold (ETP
   });
 
   it('keeps the Total nonzero once rows go through resolveGrouping (the real render path)', async () => {
-    const { createReportHelpers } = await import('../../templates/reports/helpers/report-html-helpers.js');
+    const { createReportHelpers } = await import('../src/report-html-helpers.js');
     const { sumFieldWhere } = createReportHelpers();
     const sqlRows = [
       tbRow({ account_no: '43000000', is_root: true, activity_debit: 50, activity_credit: 20 }),
@@ -1380,6 +1392,72 @@ describe('Balance Sheet: result split and balance block (ETP-6083)', () => {
     assert.deepEqual(off, { balanced: false, activo: 25849, pnPasivo: 25500, diff: 349 });
   });
 
+  describe('listRoots: the report roots as the top level (QA CP-4, the "Masa" fold)', () => {
+    // The real chart shape (local DB): A -> A.A, A.B, A.TOTAL (formula A.A + A.B); P -> P.A, P.C, P.TOTAL.
+    const nodes = [
+      n('A', null, '0', 'Activo', 'D'),
+      n('A.A', 'A', '0.1', 'Activo', 'D', { own_amt: 0 }),
+      n('A.B', 'A', '0.2', 'Activo', 'D', { own_amt: 25849, own_amt_ref: 20000 }),
+      n('A.TOTAL', 'A', '0.3', 'Activo', 'D'),
+      n('P', null, '1', 'PN', 'C'),
+      n('P.A', 'P', '1.1', 'PN', 'C', { own_amt: -22500, own_amt_ref: -18000 }),
+      n('P.C', 'P', '1.2', 'PN', 'C', { own_amt: -3349, own_amt_ref: -2000 }),
+      n('P.TOTAL', 'P', '1.3', 'PN', 'C'),
+    ];
+    const ops = [
+      { owner_id: 'A.TOTAL', operand_id: 'A.A', sign: 1 }, { owner_id: 'A.TOTAL', operand_id: 'A.B', sign: 1 },
+      { owner_id: 'P.TOTAL', operand_id: 'P.A', sign: 1 }, { owner_id: 'P.TOTAL', operand_id: 'P.C', sign: 1 },
+    ];
+
+    it('lists each root at indent 0, worth its TOTAL (never the TOTAL added to the headings it totals)', () => {
+      const tree = buildAccountReportTree(nodes, ops, { listRoots: true });
+      const t = byId(tree);
+      assert.deepEqual(tree.map((r) => r.node_id), ['A', 'A.A', 'A.B', 'A.TOTAL', 'P', 'P.A', 'P.C', 'P.TOTAL']);
+      assert.equal(t.A.amount, 25849);
+      assert.equal(t.A.amount_ref, 20000);
+      assert.equal(t.P.amount, 25849);
+      assert.equal(t.P.amount_ref, 20000);
+      assert.deepEqual([t.A.indent, t.A.parentId, t.A.isReportRoot, t.A.isGroupStart], [0, null, true, true]);
+      assert.deepEqual([t.P.isReportRoot, t.P.isGroupStart], [true, true]);
+      assert.deepEqual([t['A.B'].indent, t['A.B'].parentId, t['A.B'].isReportRoot], [1, 'A', undefined]);
+      assert.equal(t['A.TOTAL'].parentId, 'A');
+    });
+
+    it('the balance check reads the same totals with the roots listed', () => {
+      const plain = buildBalanceBlock(buildAccountReportTree(nodes, ops, {}));
+      const listed = buildBalanceBlock(buildAccountReportTree(nodes, ops, { listRoots: true }));
+      assert.deepEqual(listed, plain);
+      assert.deepEqual(listed, { balanced: true, activo: 25849, pnPasivo: 25849, diff: 0 });
+    });
+
+    it('without the flag nothing changes: the roots stay containers (Profit & Loss)', () => {
+      const tree = buildAccountReportTree(nodes, ops, {});
+      assert.ok(!tree.some((r) => r.node_id === 'A' || r.node_id === 'P' || 'isReportRoot' in r));
+      assert.equal(byId(tree)['A.B'].parentId, null);
+    });
+
+    it('everything collapsed (an export of "Contraer todo") prints only the two roots', () => {
+      const tree = buildAccountReportTree(nodes, ops, { listRoots: true, expandedNodeIds: [] });
+      assert.deepEqual(tree.map((r) => [r.node_id, r.amount]), [['A', 25849], ['P', 25849]]);
+    });
+
+    it('period tree and render: the roots carry the totals per cell, and the period balance check is unchanged', () => {
+      const periodRows = [
+        { account_id: 'A.B', idx: 0, own_amt: 25849, own_amt_sly: 20000, own_amt_prev: 21000 },
+        { account_id: 'P.A', idx: 0, own_amt: -22500, own_amt_sly: -18000, own_amt_prev: -19000 },
+        { account_id: 'P.C', idx: 0, own_amt: -3349, own_amt_sly: -2000, own_amt_prev: -2000 },
+      ];
+      const pt = buildPeriodAccountTree(nodes, ops, periodRows, { periods: [{ idx: 0 }], listRoots: true });
+      const t = byId(pt);
+      assert.deepEqual([t.A.cells[0].amount, t.A.cells[0].sly.amount, t.A.cells[0].prev.amount], [25849, 20000, 21000]);
+      const f = balanceFields({ balanceCheck: true }, pt, { periods: true });
+      assert.deepEqual(f.balance, { balanced: true, activo: 25849, pnPasivo: 25849, diff: 0 });
+      const rendered = buildRenderAccountTree(nodes, ops, { accountLevel: 'S' }, { listReportRoots: true });
+      assert.deepEqual(rendered.filter((r) => r.isReportRoot).map((r) => [r.node_id, r.amount]), [['A', 25849], ['P', 25849]]);
+      assert.ok(!buildRenderAccountTree(nodes, ops, { accountLevel: 'S' }, {}).some((r) => r.isReportRoot));
+    });
+  });
+
   it('balanceFields: opt-in only; plain ref only with compare; period tree gives sly / prev', () => {
     const tree = buildAccountReportTree(NODES, [], {});
     assert.deepEqual(balanceFields({}, tree), {});
@@ -1395,5 +1473,345 @@ describe('Balance Sheet: result split and balance block (ETP-6083)', () => {
     assert.equal(f.balance.balanced, true);
     assert.equal(f.balanceRef.sly.balanced, true);
     assert.deepEqual(f.balanceRef.prev, { balanced: false, activo: 500, pnPasivo: 400, diff: 100 });
+  });
+});
+
+// ETP-6513 — the Journal entries list
+describe('Journal entries (ETP-6513)', () => {
+  const line = (g, day, no, dr, cr, extra = {}) => ({
+    fact_acct_group_id: g, dateacct: day, entry_no: no, amtacctdr: dr, amtacctcr: cr,
+    entry_family: 'sales', document_type: 'Invoice', documentno: `D-${g}`, bpname: '', entry_description: '', ...extra,
+  });
+  const rows = [
+    line('g1', '2026-02-10', 2, 100, 0, { bpname: 'Acme', entry_description: 'Rent' }),
+    line('g1', '2026-02-10', 2, 0, 100),
+    line('g2', '2026-01-05', 1, 50, 0, { entry_family: 'purchases' }),
+    line('g2', '2026-01-05', 1, 0, 40, { entry_family: 'purchases' }),
+    line('g3', '2026-01-05', 3, 10, 0),
+    line('g3', '2026-01-05', 3, 0, 10),
+  ];
+  const contract = { parameters: [{ name: 'entryFamily', options: [{ value: 'sales', label: { en_US: 'Sales', es_ES: 'Ventas' } }] }] };
+
+  describe('sqlDateDay', () => {
+    it('passes a yyyy-MM-dd string through', () => assert.equal(sqlDateDay('2026-03-04'), '2026-03-04'));
+    it('rounds a server-local midnight Date east of UTC to the right day', () => {
+      assert.equal(sqlDateDay(new Date('2026-01-04T23:00:00.000Z')), '2026-01-05');
+      assert.equal(sqlDateDay('2026-01-04T23:00:00.000Z'), '2026-01-05');
+    });
+    it('rounds a server-local midnight west of UTC to the right day', () => {
+      assert.equal(sqlDateDay(new Date('2026-01-05T03:00:00.000Z')), '2026-01-05');
+    });
+    it('returns empty for a missing value and the 10-char prefix for garbage', () => {
+      assert.equal(sqlDateDay(null), '');
+      assert.equal(sqlDateDay('not-a-date-at-all'), 'not-a-date');
+    });
+  });
+
+  describe('toJournalEntries', () => {
+    it('groups lines into entries by (group id, day) in first-seen order with totals', () => {
+      const es = toJournalEntries(rows);
+      assert.deepEqual(es.map((e) => e.key), ['g1|2026-02-10', 'g2|2026-01-05', 'g3|2026-01-05']);
+      assert.equal(es[0].lines.length, 2);
+      assert.equal(es[0].bpName, 'Acme');
+      assert.equal(es[0].debit, 100);
+      assert.equal(es[0].balanced, true);
+      assert.equal(es[1].balanced, false);
+    });
+    it('treats the same group on two days as two entries', () => {
+      const es = toJournalEntries([line('g', '2026-01-01', 1, 5, 5), line('g', '2026-01-02', 1, 5, 5)]);
+      assert.equal(es.length, 2);
+      assert.equal(journalEntryKey(rows[0]), 'g1|2026-02-10');
+    });
+    it('applies the balance tolerance (sub-half-cent drift is balanced)', () => {
+      assert.equal(toJournalEntries([line('g', '2026-01-01', 1, 10.001, 0), line('g', '2026-01-01', 1, 0, 10)])[0].balanced, true);
+      assert.equal(toJournalEntries([line('g', '2026-01-01', 1, 10.01, 0), line('g', '2026-01-01', 1, 0, 10)])[0].balanced, false);
+    });
+    it('returns [] for no rows', () => assert.deepEqual(toJournalEntries(), []));
+  });
+
+  describe('groupJournalEntries / journalGroupLabel', () => {
+    const es = toJournalEntries(rows);
+    it("'' gives a single group with the grand totals", () => {
+      const g = groupJournalEntries(es, '');
+      assert.equal(g.length, 1);
+      assert.equal(g[0].key, '');
+      assert.equal(g[0].debit, 160);
+    });
+    it('groups by day, month and family in first-appearance order', () => {
+      assert.deepEqual(groupJournalEntries(es, 'day').map((g) => g.key), ['2026-02-10', '2026-01-05']);
+      assert.deepEqual(groupJournalEntries(es, 'month').map((g) => g.key), ['2026-02', '2026-01']);
+      assert.deepEqual(groupJournalEntries(es, 'family').map((g) => g.key), ['sales', 'purchases']);
+      assert.equal(groupJournalEntries(es, 'day')[1].entries.length, 2);
+    });
+    it('labels family from the contract option, falling back to the key', () => {
+      assert.equal(journalGroupLabel('family', 'sales', contract, 'es_ES'), 'Ventas');
+      assert.equal(journalGroupLabel('family', 'other', contract), 'other');
+    });
+    it('labels a month with its long name and a day numerically, never shifted by timezone', () => {
+      assert.match(journalGroupLabel('month', '2026-01', {}, 'en_US'), /January\s+2026/);
+      assert.match(journalGroupLabel('month', '2026-03', {}, 'es_ES'), /marzo/i);
+      assert.equal(journalGroupLabel('day', '2026-01-05', {}, 'en_US'), '01/05/2026');
+      assert.equal(journalGroupLabel('day', 'weird', {}), 'weird');
+    });
+  });
+
+  describe('searchJournalEntries', () => {
+    const es = toJournalEntries(rows);
+    it('returns everything for blank text', () => assert.equal(searchJournalEntries(es, '  ').length, 3));
+    it('matches contact, description, document number case-insensitively', () => {
+      assert.deepEqual(searchJournalEntries(es, 'acme').map((e) => e.key), ['g1|2026-02-10']);
+      assert.deepEqual(searchJournalEntries(es, 'RENT').map((e) => e.key), ['g1|2026-02-10']);
+      assert.deepEqual(searchJournalEntries(es, 'D-g2').map((e) => e.key), ['g2|2026-01-05']);
+    });
+    it('matches an amount plain, comma-decimal and as the caller formats it', () => {
+      assert.equal(searchJournalEntries(es, '100.00').length, 1);
+      assert.equal(searchJournalEntries(es, '50,00').length, 1);
+      assert.equal(searchJournalEntries(es, '100 eur', (n) => `${n} EUR`).length, 1);
+    });
+    it('returns [] on no match', () => assert.deepEqual(searchJournalEntries(es, 'zzz'), []));
+  });
+
+  describe('sortJournalEntries', () => {
+    const es = toJournalEntries(rows);
+    it('sorts by date then number, ascending and descending', () => {
+      assert.deepEqual(sortJournalEntries(es, 'date').map((e) => e.entryNo), [1, 3, 2]);
+      assert.deepEqual(sortJournalEntries(es, 'date', 'desc').map((e) => e.entryNo), [2, 3, 1]);
+    });
+    it('sorts by entry number, nulls last', () => {
+      const withNull = [...es, { ...es[0], key: 'x', entryNo: null }];
+      assert.deepEqual(sortJournalEntries(withNull, 'entry').map((e) => e.entryNo), [1, 2, 3, null]);
+      assert.deepEqual(sortJournalEntries(es, 'entry', 'desc').map((e) => e.entryNo), [3, 2, 1]);
+    });
+    it('is stable for ties and does not mutate its input', () => {
+      const a = { date: '2026-01-01', entryNo: 1, key: 'a' };
+      const b = { date: '2026-01-01', entryNo: 1, key: 'b' };
+      const input = [b, a];
+      assert.deepEqual(sortJournalEntries(input, 'date').map((e) => e.key), ['b', 'a']);
+      assert.deepEqual(sortJournalEntries(input, 'date', 'desc').map((e) => e.key), ['b', 'a']);
+      assert.deepEqual(input.map((e) => e.key), ['b', 'a']);
+    });
+  });
+
+  describe('buildRenderJournal', () => {
+    it('is null without expandedEntries (old viewer)', () => {
+      assert.equal(buildRenderJournal(rows, {}, contract), null);
+      assert.equal(buildRenderJournal(rows, { expandedEntries: '' }, contract), null);
+    });
+    it("'all' opens every entry, 'none' none, a key list only those", () => {
+      const flags = (v) => buildRenderJournal(rows, { expandedEntries: v }, contract).groups[0].entries.map((e) => e.expanded);
+      assert.deepEqual(flags('all'), [true, true, true]);
+      assert.deepEqual(flags('none'), [false, false, false]);
+      assert.deepEqual(flags('g1|2026-02-10, g3|2026-01-05'), [false, true, true]);
+    });
+    it('reports totals including the unbalanced count', () => {
+      const j = buildRenderJournal(rows, { expandedEntries: 'all' }, contract);
+      assert.deepEqual(j.totals, { debit: 160, credit: 150, entries: 3, unbalanced: 1 });
+      assert.equal(j.by, '');
+    });
+    it('entryKeys restricts the list; an empty-match key restricts to nothing', () => {
+      const j = buildRenderJournal(rows, { expandedEntries: 'all', entryKeys: 'g2|2026-01-05' }, contract);
+      assert.equal(j.totals.entries, 1);
+      assert.equal(j.totals.unbalanced, 1);
+      const none = buildRenderJournal(rows, { expandedEntries: 'all', entryKeys: 'none' }, contract);
+      assert.equal(none.totals.entries, 0);
+      assert.deepEqual(none.groups, []);
+    });
+    it('applies entrySort (with :desc) and entryGroupBy, ignoring unknown values', () => {
+      const j = buildRenderJournal(rows, { expandedEntries: 'all', entrySort: 'entry:desc', entryGroupBy: 'family' }, contract, 'es_ES');
+      assert.equal(j.by, 'family');
+      assert.deepEqual(j.groups.map((g) => g.label), ['sales', 'purchases'].map((k) => (k === 'sales' ? 'Ventas' : k)));
+      const bad = buildRenderJournal(rows, { expandedEntries: 'all', entrySort: 'bogus', entryGroupBy: 'bogus' }, contract);
+      assert.equal(bad.by, '');
+      assert.deepEqual(bad.groups[0].entries.map((e) => e.entryNo), [1, 3, 2]);
+    });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// General Ledger account blocks (ETP-6512)
+// ---------------------------------------------------------------------------
+describe('General Ledger account blocks', () => {
+  const row = (value, name, date, dr, cr, over = {}) => ({
+    value, name, account_id: `id-${value}`, dateacct: date, fact_acct_group_id: `g-${value}-${date}`, amtacctdr: dr, amtacctcr: cr,
+    entry_no: 7, documentno: 'INV-1', document_type: 'Factura', docbasetype: 'ARI', isreturn: 'N', description: 'Rent',
+    bpname: 'Acme', ad_table_id: '318', record_id: 'rec-1', ...over,
+  });
+  const rows = [
+    row('4300', 'Clientes', '2026-01-10', 100, 0),
+    row('4300', 'Clientes', '2026-01-20', 0, 30, { bpname: '', description: 'Refund', entry_no: 8, documentno: 'CN-1' }),
+    row('1000', 'Caja', '2026-01-15', 1234.5, 0, { bpname: 'Zeta', description: 'Cash sale' }),
+  ];
+  const opening = [
+    { value: '4300', name: 'Clientes', account_id: 'id-4300', bpname: 'Acme', openingdr: 50, openingcr: 0, openingtotal: 50 },
+    { value: '4300', name: 'Clientes', account_id: 'id-4300', bpname: '', openingdr: 10, openingcr: 0, openingtotal: 10 },
+    { value: '9999', name: 'Zero', account_id: 'id-9999', bpname: '', openingdr: 70, openingcr: 0, openingtotal: 70 },
+    { value: '8888', name: 'Tiny', account_id: 'id-8888', bpname: '', openingdr: 0.001, openingcr: 0, openingtotal: 0.001 },
+  ];
+
+  describe('toLedgerAccounts', () => {
+    it('lists the accounts in code order with the opening from openingRows', () => {
+      const accts = toLedgerAccounts(rows, opening);
+      assert.deepEqual(accts.map((a) => a.value), ['1000', '4300']);
+      assert.equal(accts[1].opening.total, 60);
+      assert.equal(accts[1].accountId, 'id-4300');
+    });
+    it('ends the running balance on closing.total and reports the movement', () => {
+      const a = toLedgerAccounts(rows, opening)[1];
+      assert.deepEqual(a.lines.map((l) => l.runningBalance), [160, 130]);
+      assert.equal(a.lines.at(-1).runningBalance, a.closing.total);
+      assert.equal(a.movement, 70);
+      assert.equal(a.debit, 100);
+      assert.equal(a.credit, 30);
+    });
+    it('builds the document / detail strings and relabels the document type by locale', () => {
+      const [first, second] = toLedgerAccounts(rows, opening, { locale: 'es_ES' })[1].lines;
+      assert.equal(first.documentType, 'Factura de Venta'); // ARI override, not the SQL name
+      assert.equal(first.document, 'Factura de Venta INV-1');
+      assert.equal(first.detail, 'Acme · Rent');
+      assert.equal(second.detail, 'Refund'); // no contact: only the description
+      assert.equal(toLedgerAccounts(rows, opening, { locale: 'en_US' })[1].lines[0].documentType, 'Sales Invoice');
+    });
+    it('includeZero adds only accounts with |opening| >= 0.005 and no lines', () => {
+      assert.deepEqual(toLedgerAccounts(rows, opening).map((a) => a.value), ['1000', '4300']);
+      const withZero = toLedgerAccounts(rows, opening, { includeZero: true });
+      assert.deepEqual(withZero.map((a) => a.value), ['1000', '4300', '9999']);
+      const added = withZero[2];
+      assert.deepEqual(added.lines, []);
+      assert.equal(added.closing.total, 70);
+    });
+  });
+
+  describe('shapeLedger', () => {
+    const accounts = toLedgerAccounts(rows, opening);
+    const linesOf = (l, i = 0) => l.accounts[i].groups[0].lines;
+
+    it('without options keeps every line, one ungrouped group per account, and totals the accounts', () => {
+      const l = shapeLedger(accounts, opening);
+      assert.equal(l.by, '');
+      assert.equal(l.sort, 'date');
+      assert.deepEqual(l.accounts.map((a) => a.groups.length), [1, 1]);
+      assert.equal(l.accounts[0].groups[0].key, '');
+      assert.deepEqual(l.totals, { accounts: 2, opening: 60, debit: 1334.5, credit: 30, closing: 1364.5 });
+    });
+    it('a search hides lines but keeps the running balance and the sums', () => {
+      const l = shapeLedger(accounts, opening, { search: 'refund' });
+      assert.deepEqual(l.accounts.map((a) => a.value), ['4300']);
+      assert.deepEqual(linesOf(l).map((x) => x.documentNo), ['CN-1']);
+      assert.equal(linesOf(l)[0].runningBalance, 130);
+      assert.equal(l.accounts[0].debit, 100);
+      assert.equal(l.accounts[0].closing.total, 130);
+    });
+    it('an account code or name match keeps all its lines', () => {
+      const byCode = shapeLedger(accounts, opening, { search: '4300' });
+      assert.equal(linesOf(byCode).length, 2);
+      assert.equal(shapeLedger(accounts, opening, { search: 'CAJA' }).accounts[0].value, '1000');
+    });
+    it('a search with no match leaves no account', () => {
+      const l = shapeLedger(accounts, opening, { search: 'nothing-matches' });
+      assert.deepEqual(l.accounts, []);
+      assert.equal(l.totals.accounts, 0);
+    });
+    it('an amount search matches plain, comma, dotted-grouped and comma-grouped forms', () => {
+      for (const q of ['1234.5', '1234,50', '1.234,50', '1,234.50']) {
+        const l = shapeLedger(accounts, opening, { search: q });
+        assert.deepEqual(l.accounts.map((a) => a.value), ['1000'], q);
+        assert.equal(linesOf(l).length, 1, q);
+      }
+    });
+    it("sort 'amount' orders by |amount| desc, stable, and nulls the running balance", () => {
+      const tied = toLedgerAccounts([
+        row('1', 'A', '2026-01-01', 10, 0, { documentno: 'first' }),
+        row('1', 'A', '2026-01-02', 0, 50, { documentno: 'big' }),
+        row('1', 'A', '2026-01-03', 10, 0, { documentno: 'second' }),
+      ], []);
+      const l = shapeLedger(tied, [], { sort: 'amount' });
+      assert.deepEqual(linesOf(l).map((x) => x.documentNo), ['big', 'first', 'second']);
+      assert.ok(linesOf(l).every((x) => x.runningBalance === null));
+      assert.equal(l.sort, 'amount');
+      assert.equal(l.accounts[0].closing.total, -30); // the account totals stay real
+    });
+    it('unknown sort / groupBy fall back to date / not grouped', () => {
+      const l = shapeLedger(accounts, opening, { sort: 'bogus', groupBy: 'bogus' });
+      assert.equal(l.sort, 'date');
+      assert.equal(l.by, '');
+    });
+    it("groupBy 'bpartner': per-group opening via the dimension and a running balance per group", () => {
+      const l = shapeLedger(accounts, opening, { groupBy: 'bpartner' });
+      assert.equal(l.by, 'bpartner');
+      const groups = l.accounts[1].groups;
+      assert.deepEqual(groups.map((g) => g.key), ['Acme', '']);
+      assert.equal(groups[0].opening.total, 50);
+      assert.equal(groups[0].lines[0].runningBalance, 150);
+      assert.equal(groups[1].opening.total, 10);
+      assert.equal(groups[1].lines[0].runningBalance, -20);
+      assert.equal(groups[1].closing.total, -20);
+    });
+  });
+
+  describe('shapeLedger — a group with an opening and no line in the period', () => {
+    const withIdle = [
+      ...opening,
+      { value: '4300', name: 'Clientes', account_id: 'id-4300', bpname: 'Beta', openingdr: 25, openingcr: 0, openingtotal: 25 },
+      { value: '4300', name: 'Clientes', account_id: 'id-4300', bpname: 'Nil', openingdr: 0, openingcr: 0, openingtotal: 0 },
+    ];
+    const account = () => shapeLedger(toLedgerAccounts(rows, withIdle), withIdle, { groupBy: 'bpartner' }).accounts.find((a) => a.value === '4300');
+    it('keeps its own group: the opening, no lines, closing = opening; the groups add up to the account', () => {
+      const a = account();
+      const beta = a.groups.find((g) => g.key === 'Beta');
+      assert.equal(beta.lines.length, 0);
+      assert.equal(beta.opening.total, 25);
+      assert.equal(beta.closing.total, 25);
+      assert.equal(a.groups.reduce((sum, g) => sum + g.closing.total, 0), a.closing.total);
+    });
+    it('a key with a zero opening and no lines gets no group', () => {
+      assert.ok(!account().groups.some((g) => g.key === 'Nil'));
+    });
+    it('is hidden under a search that does not match the account', () => {
+      const l = shapeLedger(toLedgerAccounts(rows, withIdle), withIdle, { groupBy: 'bpartner', search: 'refund' });
+      assert.deepEqual(l.accounts[0].groups.map((g) => g.key), ['']);
+    });
+  });
+
+  describe('ledgerGroupLabel', () => {
+    const contract = { labels: { ledgerNoValue: { en_US: 'No value', es_ES: 'Sin valor' } } };
+    it("labels the '' key with labels.ledgerNoValue and passes a real key through", () => {
+      assert.equal(ledgerGroupLabel('', contract, 'es_ES'), 'Sin valor');
+      assert.equal(ledgerGroupLabel('', contract, 'fr_FR'), 'No value');
+      assert.equal(ledgerGroupLabel('Acme', contract, 'es_ES'), 'Acme');
+      assert.equal(ledgerGroupLabel('', {}, 'en_US'), '—');
+    });
+  });
+
+  describe('buildRenderLedger', () => {
+    const contract = { labels: { ledgerNoValue: { en_US: 'No value', es_ES: 'Sin valor' } } };
+    const build = (params) => buildRenderLedger(rows, opening, params, contract, 'es_ES');
+    it('is null without expandedAccounts (the old viewer renders as before)', () => {
+      assert.equal(build({}), null);
+      assert.equal(build({ expandedAccounts: '' }), null);
+      assert.equal(buildRenderLedger(rows, opening, { expandedAccounts: null }, contract), null);
+    });
+    it("'all' / 'none' / a code list decide which accounts are expanded", () => {
+      const flags = (v) => build({ expandedAccounts: v }).accounts.map((a) => a.expanded);
+      assert.deepEqual(flags('all'), [true, true]);
+      assert.deepEqual(flags('none'), [false, false]);
+      assert.deepEqual(flags('4300, 9999'), [false, true]);
+    });
+    it('showLines needs an open account with at least one line', () => {
+      const withZero = build({ expandedAccounts: 'all', includeZero: 'true' });
+      assert.deepEqual(withZero.accounts.map((a) => [a.value, a.showLines]), [['1000', true], ['4300', true], ['9999', false]]);
+      assert.deepEqual(build({ expandedAccounts: 'none' }).accounts.map((a) => a.showLines), [false, false]);
+      assert.deepEqual(build({ expandedAccounts: '1000' }).accounts.map((a) => a.showLines), [true, false]);
+    });
+    it('applies search, sort and grouping, labelling the empty group with ledgerNoValue', () => {
+      const l = build({ expandedAccounts: 'all', ledgerSearch: '4300', ledgerSort: 'amount', ledgerGroupBy: 'bpartner' });
+      assert.equal(l.by, 'bpartner');
+      assert.equal(l.sort, 'amount');
+      assert.deepEqual(l.accounts[0].groups.map((g) => g.label), ['Acme', 'Sin valor']);
+    });
+    it('leaves group labels empty when not grouped and accepts includeZero as a boolean', () => {
+      const l = buildRenderLedger(rows, opening, { expandedAccounts: 'all', includeZero: true }, contract);
+      assert.equal(l.accounts.length, 3);
+      assert.equal(l.accounts[0].groups[0].label, '');
+    });
   });
 });

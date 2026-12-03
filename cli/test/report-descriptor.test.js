@@ -285,3 +285,20 @@ describe('buildReportDescriptor — chart tree markers (ETP-6084)', () => {
     assert.ok(!('tree' in plain) && !('amountColumns' in plain));
   });
 });
+
+describe('buildReportDescriptor — dynamic layout opt-outs (ETP-6511)', () => {
+  const base = { reportId: 'r', title: 't', type: 'listing', outputs: ['pdf'] };
+  it('forwards layout only when the contract declares it', () => {
+    const layout = { filters: 'fixed', exports: ['pdf'], drill: false };
+    assert.deepEqual(buildReportDescriptor({ ...base, layout }).layout, layout);
+    assert.ok(!('layout' in buildReportDescriptor(base)));
+  });
+});
+
+describe('buildReportDescriptor — non-tree body (ETP-6513)', () => {
+  const base = { reportId: 'r', title: 't', type: 'grouped-listing', outputs: ['pdf'] };
+  it('forwards body only when the contract declares it', () => {
+    assert.equal(buildReportDescriptor({ ...base, body: 'entries' }).body, 'entries');
+    assert.ok(!('body' in buildReportDescriptor(base)));
+  });
+});

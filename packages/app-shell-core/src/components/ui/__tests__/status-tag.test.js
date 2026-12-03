@@ -50,6 +50,10 @@ describe('StatusTag — TONE_STYLES Figma tokens', () => {
     assert.deepEqual(TONE_STYLES.caution, { background: '#FFE8E1', color: '#B82E00' });
   });
 
+  it('blue uses the Figma Badge Blue palette (#EBEFFF / #2B48BC)', () => {
+    assert.deepEqual(TONE_STYLES.blue, { background: '#EBEFFF', color: '#2B48BC' });
+  });
+
   it('success uses Figma green palette (#EEFBF4 / #17663A)', () => {
     assert.equal(TONE_STYLES.success.background, '#EEFBF4');
     assert.equal(TONE_STYLES.success.color, '#17663A');
