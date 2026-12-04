@@ -196,7 +196,7 @@ The code → i18n mapping is `describeValidationError` (exported from the engine
 
 `normalizePhone` and `PHONE_MAX_LENGTH` are re-exported from the engine entry point (ETP-4557): import, form and grid share one phone normaliser (whitespace removed), so the length that is checked is the length that is stored.
 
-Import matches the form and grid on three points (ETP-4557):
+Import matches the form and grid on these points (ETP-4557), and the generator emits a length only for text (ETP-4557):
 
 - **Phone targets.** Every target whose resolved format is `phone` is normalised and checked the same way: a declared `isPhone`, a declared `format: 'phone'`, or a phone recognised by field name (an explicit other `format` wins). `resolvePhoneTargets` (`lib/import/fieldConstraints.js`) builds the list; `ImportDialog` uses it both for validation and for the whitespace stripping before the send, so `+34 910 56 54 00` gives the same result in every flow.
 - **Raw column length.** `resolve-curated` copies the AD column length into `validation.maxLength` only for `string`, `text` and `textarea` fields; on foreign keys, booleans, dates and numbers it is a storage detail and is not emitted. An explicit `decisions.json` `maxLength` applies to any type.
