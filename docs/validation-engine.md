@@ -195,3 +195,9 @@ Presentation keys are shared (`fieldMaxLengthError`, `fieldMinLengthError`, `fie
 The code → i18n mapping is `describeValidationError` (exported from the engine); import only overrides the wording of the email and phone keys (`importErrorInvalidEmail`, `importErrorInvalidPhone`). `format: 'url'` now requires a domain-shaped host (two or more labels and an alphabetic TLD, or an IPv4 literal).
 
 `normalizePhone` and `PHONE_MAX_LENGTH` are re-exported from the engine entry point (ETP-4557): import, form and grid share one phone normaliser (whitespace removed), so the length that is checked is the length that is stored.
+
+Import matches the form and grid on three points (ETP-4557):
+
+- **Phone targets.** Every target whose resolved format is `phone` is normalised and checked the same way: a declared `isPhone`, a declared `format: 'phone'`, or a phone recognised by field name (an explicit other `format` wins). `resolvePhoneTargets` (`lib/import/fieldConstraints.js`) builds the list; `ImportDialog` uses it both for validation and for the whitespace stripping before the send, so `+34 910 56 54 00` gives the same result in every flow.
+- **Phone length.** The limit is the target's declared `maxLength`; `PHONE_MAX_LENGTH` (15) is only the fallback when none is declared. It is measured on the normalised (stored) value and reported as `MAX_LENGTH` with `max`.
+- **Url length.** A url cell with no scheme gets `allowedSchemes[0]` prepended for the `format` check only; `maxLength` / `minLength` are measured on the value as typed, which is what the form adapter measures.

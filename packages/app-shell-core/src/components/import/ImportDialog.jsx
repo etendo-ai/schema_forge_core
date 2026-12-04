@@ -16,7 +16,7 @@ import { mapColumns } from '../../lib/import/mapColumns.js';
 import { dedupeRows } from '../../lib/import/dedupeRows.js';
 import { resolveForeignKeys, resolveForeignKeyColumn, scoreModeForField } from '../../lib/import/resolveForeignKeys.js';
 import { validateRow } from '../../lib/import/validateRows.js';
-import { buildFieldConstraints, buildFieldIdentities } from '../../lib/import/fieldConstraints.js';
+import { buildFieldConstraints, buildFieldIdentities, resolvePhoneTargets } from '../../lib/import/fieldConstraints.js';
 import { buildOperations } from '../../lib/import/buildOperations.js';
 import { runImport, sendRow, SEND_STATUS } from '../../lib/import/importEngine.js';
 import { buildTemplateCsv, resolveTemplateHeaders } from '../../lib/import/buildTemplateCsv.js';
@@ -192,14 +192,20 @@ export function ImportDialog({ open, onOpenChange, config, token, postBatch, sim
   // Declared in decisions.json as `isNumeric: true`. Drives the review-queue check that a
   // malformed amount ("abc" in a price column) fails its row BEFORE the send rather than
   // inside buildOperations, where the user only saw it after confirming the import.
-  // Declared in the window's import config as `isPhone: true` (ETP-6225). Never inferred from
-  // the field name: this dialog is shared, and an unrelated "*phone*" field must not get its
-  // whitespace stripped.
-  const phoneTargets = useMemo(() => config.fields.filter((f) => f.isPhone).map((f) => f.target), [config.fields]);
   // Declarative `validation` and field identity per import field (ETP-4557), the same contract
   // metadata the form and the grid validate with.
   const fieldConstraints = useMemo(() => buildFieldConstraints(config.fields), [config.fields]);
   const fieldIdentities = useMemo(() => buildFieldIdentities(config.fields), [config.fields]);
+  // Phone targets (ETP-6225, ETP-4557): declared `isPhone: true`, a declared `format: 'phone'`, or a
+  // phone recognised by name exactly like the form and the grid do (an explicit other format wins).
+  // The same list drives validation AND the whitespace stripping before the send, so the value that
+  // is checked is the value that is stored in every flow.
+  const phoneTargets = useMemo(() => resolvePhoneTargets({
+    phoneTargets: config.fields.filter((f) => f.isPhone).map((f) => f.target),
+    emailTargets,
+    fieldConstraints,
+    fieldIdentities,
+  }), [config.fields, emailTargets, fieldConstraints, fieldIdentities]);
   const numericTargets = useMemo(() => config.fields.filter((f) => f.isNumeric).map((f) => f.target), [config.fields]);
 
   /**

@@ -1,3 +1,5 @@
+import { inferFormatConstraints } from '../validation/index.js';
+
 /**
  * ETP-4557 — the per-target validation inputs `validateRow` needs, derived from the import fields
  * of a window's contract. Pure, so the review queue and its tests build them the same way.
@@ -20,4 +22,25 @@ export function buildFieldConstraints(fields = []) {
  */
 export function buildFieldIdentities(fields = []) {
   return Object.fromEntries(fields.map((f) => [f.target, { column: f.column, type: f.type }]));
+}
+
+/**
+ * Targets whose resolved format is `phone`: the explicit `phoneTargets`, an explicit declared
+ * `format: 'phone'`, or a phone inferred from the field name (same compat inference as the form
+ * and grid). An explicit declared format always wins over the inference, so a target declared
+ * `email` or `url` is never a phone. ETP-4557: every one of them is normalised and measured the
+ * same way, whichever way it was recognised.
+ */
+export function resolvePhoneTargets({ phoneTargets, emailTargets, fieldConstraints, fieldIdentities }) {
+  const phones = new Set(phoneTargets);
+  const candidates = new Set([...Object.keys(fieldIdentities), ...Object.keys(fieldConstraints)]);
+  for (const target of candidates) {
+    if (phones.has(target)) continue;
+    const declared = fieldConstraints[target]?.format;
+    const fallback = emailTargets.includes(target)
+      ? 'email'
+      : inferFormatConstraints({ key: target, ...(fieldIdentities[target] ?? {}) })?.format;
+    if ((declared ?? (target in fieldIdentities ? fallback : undefined)) === 'phone') phones.add(target);
+  }
+  return [...phones];
 }

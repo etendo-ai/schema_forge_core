@@ -1,7 +1,8 @@
 import { isInvalidImportNumber } from './parseImportNumber.js';
-import { isInvalidPhone, normalizePhone, PHONE_MAX_LENGTH } from './normalizePhone.js';
+import { normalizePhone, PHONE_MAX_LENGTH } from './normalizePhone.js';
 
 import { validateRecord, inferFormatConstraints, describeValidationError, ERROR_CODES } from '../validation/index.js';
+import { resolvePhoneTargets } from './fieldConstraints.js';
 
 function isBlank(value) {
   return value == null || String(value).trim() === '';
@@ -56,6 +57,8 @@ function constraintMessage(error, translate) {
 /**
  * Email format and any declared per-target `validation` (maxLength, minimum, ...) decided by the
  * shared declarative engine. Extracted from `validateRow` to keep its complexity bounded.
+ * Phone-format targets are not decided here: `phoneErrorFor` gives them one error on the
+ * normalised value.
  */
 function collectConstraintErrors(row, { emailTargets, phoneTargets, fieldConstraints, fieldIdentities, translate }) {
   const errors = [];
@@ -68,30 +71,39 @@ function collectConstraintErrors(row, { emailTargets, phoneTargets, fieldConstra
   const constraintTargets = new Set([
     ...emailTargets, ...Object.keys(fieldConstraints), ...Object.keys(fieldIdentities),
   ]);
-  const fields = [...constraintTargets].map((target) => {
+  const fields = [...constraintTargets].filter((target) => !phoneTargets.includes(target)).map((target) => {
     const { required: _required, ...declared } = fieldConstraints[target] ?? {};
-    // A phone cell is normalised before it is sent (spaces stripped) and `isInvalidPhone` owns its
-    // length, so the declared length (which describes the stored value) must not hit the raw cell.
-    if (phoneTargets.includes(target)) { delete declared.maxLength; delete declared.minLength; }
     const identity = { key: target, ...(fieldIdentities[target] ?? {}) };
-    // phoneTargets keep their own normalising check (one error per problem): no inference there.
-    const inferred = target in fieldIdentities && !phoneTargets.includes(target) ? inferFormatConstraints(identity) : null;
+    const inferred = target in fieldIdentities ? inferFormatConstraints(identity) : null;
     const base = emailTargets.includes(target) ? { format: 'email' } : (inferred ?? {});
     return { name: target, validation: { ...base, ...declared } };
   });
   // A website cell is a bare host ("acme.com") and the descriptor adds the scheme before sending,
-  // exactly like the form's `inputPrefix`: prepend it here so the engine `url` rule decides.
+  // exactly like the form's `inputPrefix`: prepend it here so the engine `url` rule decides the
+  // FORMAT. Length is a property of the value the user typed (the adapter measures the stored
+  // value, without the prefix), so on a prefixed cell the length rules run on the raw cell below.
   const values = { ...row };
-  for (const field of fields) {
-    const { format, allowedSchemes } = field.validation;
+  const lengthOnRaw = [];
+  const formatFields = fields.map((field) => {
+    const { format, allowedSchemes, maxLength, minLength } = field.validation;
     const cell = row[field.name];
-    if (format === 'url' && !isBlank(cell) && !/^[a-z][a-z0-9+.-]*:\/\//i.test(String(cell).trim())) {
-      values[field.name] = `${allowedSchemes?.[0] ?? 'https'}://${String(cell).trim()}`;
-    }
-  }
-  const result = validateRecord({ fields, values, operation: 'update' });
+    if (format !== 'url' || isBlank(cell) || /^[a-z][a-z0-9+.-]*:\/\//i.test(String(cell).trim())) return field;
+    values[field.name] = `${allowedSchemes?.[0] ?? 'https'}://${String(cell).trim()}`;
+    const lengthRules = Object.fromEntries(Object.entries({ maxLength, minLength }).filter(([, v]) => v !== undefined));
+    if (Object.keys(lengthRules).length) lengthOnRaw.push({ name: field.name, validation: lengthRules });
+    const { maxLength: _max, minLength: _min, ...rest } = field.validation;
+    return { name: field.name, validation: rest };
+  });
+  const result = validateRecord({ fields: formatFields, values, operation: 'update' });
+  const lengthResult = lengthOnRaw.length
+    ? validateRecord({
+      fields: lengthOnRaw,
+      values: Object.fromEntries(lengthOnRaw.map((f) => [f.name, String(row[f.name]).trim()])),
+      operation: 'update',
+    })
+    : { errors: {} };
   for (const field of fields) {
-    for (const error of result.errors[field.name] ?? []) {
+    for (const error of [...(result.errors[field.name] ?? []), ...(lengthResult.errors[field.name] ?? [])]) {
       errors.push({ target: field.name, code: error.code, message: constraintMessage(error, translate) });
     }
   }
@@ -99,14 +111,27 @@ function collectConstraintErrors(row, { emailTargets, phoneTargets, fieldConstra
 }
 
 /**
- * Phone cell error carrying the same engine code the form and grid report: too long (normalised
- * length) -> MAX_LENGTH, otherwise a charset failure -> INVALID_FORMAT/phone. Null when valid.
+ * Phone cell error carrying the same engine code the form and grid report, decided on the
+ * normalised (= stored) value: longer than the target's declared `maxLength` (`PHONE_MAX_LENGTH`
+ * only when none is declared) -> MAX_LENGTH, otherwise the engine `phone` format failing ->
+ * INVALID_FORMAT/phone. Null when valid or empty.
  */
-function phoneErrorFor(target, value, translate) {
-  if (!isInvalidPhone(value)) return null;
-  const tooLong = String(normalizePhone(value)).length > PHONE_MAX_LENGTH;
-  const detail = tooLong ? { code: ERROR_CODES.MAX_LENGTH, max: PHONE_MAX_LENGTH } : { code: ERROR_CODES.INVALID_FORMAT, format: 'phone' };
-  return { target, ...detail, message: message('importErrorInvalidPhone', {}, translate) };
+function phoneErrorFor(target, value, declaredMaxLength, translate) {
+  const stored = normalizePhone(value);
+  if (stored == null || String(stored) === '') return null;
+  const max = Number.isFinite(declaredMaxLength) ? declaredMaxLength : PHONE_MAX_LENGTH;
+  let detail = null;
+  if (String(stored).length > max) {
+    detail = { code: ERROR_CODES.MAX_LENGTH, max };
+  } else {
+    const { errors } = validateRecord({
+      fields: [{ name: target, validation: { format: 'phone' } }],
+      values: { [target]: String(stored) },
+      operation: 'update',
+    });
+    if ((errors[target] ?? []).length) detail = { code: ERROR_CODES.INVALID_FORMAT, format: 'phone' };
+  }
+  return detail && { target, ...detail, message: message('importErrorInvalidPhone', {}, translate) };
 }
 
 /**
@@ -140,10 +165,11 @@ export function validateRow(row, {
     }
   }
 
-  errors.push(...collectConstraintErrors(row, { emailTargets, phoneTargets, fieldConstraints, fieldIdentities, translate }));
+  const allPhoneTargets = resolvePhoneTargets({ phoneTargets, emailTargets, fieldConstraints, fieldIdentities });
+  errors.push(...collectConstraintErrors(row, { emailTargets, phoneTargets: allPhoneTargets, fieldConstraints, fieldIdentities, translate }));
 
-  for (const target of phoneTargets) {
-    const phoneError = phoneErrorFor(target, row[target], translate);
+  for (const target of allPhoneTargets) {
+    const phoneError = phoneErrorFor(target, row[target], fieldConstraints[target]?.maxLength, translate);
     if (phoneError) errors.push(phoneError);
   }
 

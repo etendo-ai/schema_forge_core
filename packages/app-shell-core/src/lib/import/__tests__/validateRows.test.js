@@ -210,3 +210,45 @@ describe('validateRow — one error per problem (ETP-4557)', () => {
     assert.equal(validateRow({ phone: '1234567890123456' }, opts).errors.length, 1);
   });
 });
+
+describe('validateRow — import matches form and grid (ETP-4557 item 14)', () => {
+  const urlOpts = { fieldIdentities: { site: { type: 'text', column: 'website' } }, fieldConstraints: { site: { maxLength: 60 } } };
+  it('measures a url length on the stored value, without the scheme the import prepends', () => {
+    // 58-char host: 58 as stored (valid), 66 once "https://" is added (the old, wrong measure).
+    const host = `${'a'.repeat(54)}.com`;
+    assert.equal(host.length, 58);
+    assert.deepEqual(validateRow({ site: host }, urlOpts).errors, []);
+    const tooLong = `${'a'.repeat(57)}.com`;
+    const r = validateRow({ site: tooLong }, urlOpts);
+    assert.deepEqual(r.errors.map((e) => e.code), ['MAX_LENGTH']);
+  });
+  it('still decides the url format on the prefixed value', () => {
+    assert.deepEqual(validateRow({ site: 'asda' }, urlOpts).errors.map((e) => e.code), ['INVALID_FORMAT']);
+  });
+
+  const phoneOpts = { fieldIdentities: { 'contact.phone': { type: 'text', column: 'phone' } } };
+  it('normalises a phone inferred by name that is not in phoneTargets', () => {
+    assert.deepEqual(validateRow({ 'contact.phone': '+34 910 56 54 00' }, phoneOpts).errors, []);
+    const r = validateRow({ 'contact.phone': '1234 5678 9012 3456' }, phoneOpts);
+    assert.deepEqual(r.errors.map((e) => `${e.code}:${e.max}`), ['MAX_LENGTH:15']);
+    assert.equal(validateRow({ 'contact.phone': 'abc' }, phoneOpts).errors.length, 1);
+  });
+  it('treats an explicit format phone like a phone target', () => {
+    const opts = { fieldConstraints: { tel: { format: 'phone' } } };
+    assert.deepEqual(validateRow({ tel: '+34 910 56 54 00' }, opts).errors, []);
+  });
+  it('lets an explicit non-phone format win over the name inference', () => {
+    const opts = { ...phoneOpts, fieldConstraints: { 'contact.phone': { format: 'email' } } };
+    assert.deepEqual(validateRow({ 'contact.phone': '+34910565400' }, opts).errors.map((e) => e.code), ['INVALID_FORMAT']);
+  });
+  it('uses the declared maxLength of a phone target, PHONE_MAX_LENGTH only as fallback', () => {
+    const opts = { phoneTargets: ['phone'], fieldConstraints: { phone: { maxLength: 12 } } };
+    assert.deepEqual(validateRow({ phone: '+34 910 56 54 00' }, opts).errors, []);
+    const r = validateRow({ phone: '1234567890123' }, opts);
+    assert.deepEqual(r.errors.map((e) => `${e.code}:${e.max}`), ['MAX_LENGTH:12']);
+    assert.equal(validateRow({ phone: '1234567890123' }, { phoneTargets: ['phone'] }).errors.length, 0);
+  });
+  it('reports one error for a phone that is too long and has bad characters', () => {
+    assert.equal(validateRow({ phone: 'abcdefghijklmnopq' }, { phoneTargets: ['phone'] }).errors.length, 1);
+  });
+});
