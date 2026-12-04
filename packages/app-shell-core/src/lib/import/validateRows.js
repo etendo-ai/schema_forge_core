@@ -20,7 +20,7 @@ function isBlank(value) {
 const VALIDATION_FALLBACKS = {
   importErrorRequiredGeneric: () => 'Required field is missing.',
   importErrorInvalidEmail: () => 'Not a valid email address.',
-  importErrorInvalidPhone: () => 'The phone number can only contain digits and the + ( ) - . characters, up to 15 characters.',
+  importErrorInvalidPhone: () => 'The phone number can only contain digits and the + ( ) - . characters.',
   importErrorNotANumber: (p) => `"${p.value}" is not a valid number. Use 1234.56 or 1,234.56.`,
   // ETP-4557 — same keys the forms and inline grids use for the same engine codes, so a value
   // reads identically in every flow.
