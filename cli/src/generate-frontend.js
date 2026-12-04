@@ -2424,6 +2424,8 @@ export function generatePageComponent(headerEntity, detailEntity, contract) {
   const primaryTabsVariant = windowConfig.primaryTabsVariant ?? null;
   const toolbarPaddingX = windowConfig.toolbarPaddingX ?? null;
   const toolbarButtonSize = windowConfig.toolbarButtonSize ?? null;
+  // ETP-5612 — opt-in responsive record toolbar (DetailView `recordToolbarOverflow`).
+  const recordToolbarOverflow = windowConfig.recordToolbarOverflow ?? false;
   const listbarPaddingX = windowConfig.listbarPaddingX ?? null;
   const tablePaddingX = windowConfig.tablePaddingX ?? null;
   const linesLayout = windowConfig.linesLayout ?? 'inlineEditable';
@@ -2557,6 +2559,8 @@ export function generatePageComponent(headerEntity, detailEntity, contract) {
   const toolbarPaddingXProp = wrapIf('\n        toolbarPaddingX="', toolbarPaddingX, '"');
   // toolbarButtonSize prop (DetailView)
   const toolbarButtonSizeProp = wrapIf('\n        toolbarButtonSize="', toolbarButtonSize, '"');
+  // recordToolbarOverflow prop (DetailView) — only emitted when the window opts in
+  const recordToolbarOverflowProp = fragmentIf(recordToolbarOverflow, '\n        recordToolbarOverflow');
   // listbarPaddingX / tablePaddingX props (ListView)
   const listbarPaddingXProp = wrapIf('\n      listbarPaddingX="', listbarPaddingX, '"');
   const tablePaddingXProp = wrapIf('\n      tablePaddingX="', tablePaddingX, '"');
@@ -2887,7 +2891,7 @@ ${menuActionStateStatements}`)}${fragmentIf(confirmModalName, `
         detailLabel="${entityDetailLabel}"` : ''}
         windowName={windowName}
         recordId={recordId}
-        breadcrumb={breadcrumb}${apiProp}${detailTabIndexProp}${detailTabOrderProp}${secondaryTabsProp}${formFooterProp}${customLinesProp}${primaryTabsProp}${othersLabelProp}${documentPreviewProp}${hideDeleteProp}${hideDeleteButtonProp}${customTabsAfterBottomProp}${hidePrintProp}${hidePrintWhenProp}${hideSaveStatusesProp}${hideMoreMenuProp}${hideMoreDetailsProp}${noHeaderBorderProp}${toolbarBorderBottomProp}${compactSidebarPaddingProp}${whiteFormBackgroundProp}${autoSaveOnBlurProp}${hideFormCardProp}${sidebarAboveTabsOnlyProp}${tabsSeparatorProp}${sidebarClassNameProp}${tabsBarPaddingXProp}${primaryTabsVariantProp}${toolbarPaddingXProp}${toolbarButtonSizeProp}${contentBgProp}${formCardPaddingProp}${formScrollPaddingXProp}${notesFieldProp}${detailVisibleWhenCapabilityProp}${dimensionsPanelFieldKeysProp}${customTabsProp}${customCompPropsBlock}${menuActionsProp}${draftModeProp}${requiredHeaderFieldsProp}${addLineGuardProp}${headerContentProp}${detailSortByProp}${titleFieldProp}${documentDateFieldProp}${salesThemeProp}${disableProcessedLockProp}${statusEnumLabelsProp}${statusFieldLabelProp}${lockedAlertProp}${showDetailFooterTotalsProp}${labelOverridesProp}${lineConfigProp}${linesLayoutProp}${balanceFooterProp}${sendDocumentDetailProp}${selectorPriceCurrencyProp}
+        breadcrumb={breadcrumb}${apiProp}${detailTabIndexProp}${detailTabOrderProp}${secondaryTabsProp}${formFooterProp}${customLinesProp}${primaryTabsProp}${othersLabelProp}${documentPreviewProp}${hideDeleteProp}${hideDeleteButtonProp}${customTabsAfterBottomProp}${hidePrintProp}${hidePrintWhenProp}${hideSaveStatusesProp}${hideMoreMenuProp}${hideMoreDetailsProp}${noHeaderBorderProp}${toolbarBorderBottomProp}${compactSidebarPaddingProp}${whiteFormBackgroundProp}${autoSaveOnBlurProp}${hideFormCardProp}${sidebarAboveTabsOnlyProp}${tabsSeparatorProp}${sidebarClassNameProp}${tabsBarPaddingXProp}${primaryTabsVariantProp}${toolbarPaddingXProp}${toolbarButtonSizeProp}${recordToolbarOverflowProp}${contentBgProp}${formCardPaddingProp}${formScrollPaddingXProp}${notesFieldProp}${detailVisibleWhenCapabilityProp}${dimensionsPanelFieldKeysProp}${customTabsProp}${customCompPropsBlock}${menuActionsProp}${draftModeProp}${requiredHeaderFieldsProp}${addLineGuardProp}${headerContentProp}${detailSortByProp}${titleFieldProp}${documentDateFieldProp}${salesThemeProp}${disableProcessedLockProp}${statusEnumLabelsProp}${statusFieldLabelProp}${lockedAlertProp}${showDetailFooterTotalsProp}${labelOverridesProp}${lineConfigProp}${linesLayoutProp}${balanceFooterProp}${sendDocumentDetailProp}${selectorPriceCurrencyProp}
         {...props}${effectiveWindowProp}${sidebarContentProp}
       />
 ${menuActionModals}${confirmModalName ? `
