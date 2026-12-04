@@ -801,15 +801,21 @@ export function buildDesiredEntitiesMap(schemaRawData, contract) {
   return desired;
 }
 
+function resolveEntityIdForContractEntity(entity, entityMaps) {
+  const entityByTabId = entity.tabId && entityMaps.entityMapByTabId[entity.tabId];
+  if (entityByTabId || (entity.ocrMemory && entity.tabId)) {
+    return entityByTabId;
+  }
+  return (entity.tabName && entityMaps.entityMapByName[entity.tabName])
+    || (entity.tableName && entityMaps.entityMapByTableName[entity.tableName]);
+}
+
 async function renameEntitiesToContractNames(client, ctx, entityMaps) {
   const desiredEntities = buildDesiredEntitiesMap(ctx.schemaRawData, ctx.contract);
   if (desiredEntities.size === 0) return;
   const supportsOcrMemory = await hasOcrMemoryColumn(client);
   for (const ent of desiredEntities.values()) {
-    const entityByTabId = ent.tabId && entityMaps.entityMapByTabId[ent.tabId];
-    const entityId = entityByTabId || (ent.ocrMemory && ent.tabId ? null
-      : (ent.tabName && entityMaps.entityMapByName[ent.tabName])
-        || (ent.tableName && entityMaps.entityMapByTableName[ent.tableName]));
+    const entityId = resolveEntityIdForContractEntity(ent, entityMaps);
     if (!entityId) {
       if (ent.ocrMemory) throw new Error(`Could not resolve NEO entity "${ent.name}" for OCR memory`);
       continue;

@@ -955,7 +955,7 @@ function applyEntityDecisions(entity, entityDecision) {
   if (Object.hasOwn(entityDecision, 'ocrMemory')) {
     const config = entityDecision.ocrMemory;
     if (!config || typeof config.sourceTextColumn !== 'string'
-        || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(config.sourceTextColumn.trim())) {
+        || !/^[A-Za-z_]\w*$/.test(config.sourceTextColumn.trim())) {
       throw new Error(`Invalid ocrMemory.sourceTextColumn for entity "${entity.name}": expected an AD column name`);
     }
     entity.ocrMemory = { sourceTextColumn: config.sourceTextColumn.trim() };
