@@ -11,12 +11,14 @@ const BASE_STYLE = {
   whiteSpace: 'nowrap',
 };
 
-export function Tag({ variant = 'neutral', label, children, className = '' }) {
+// ...rest forwards data-testid / aria-* / title to the span.
+export function Tag({ variant = 'neutral', label, children, className = '', style, ...rest }) {
   const styles = VARIANT_STYLES[variant] || VARIANT_STYLES.neutral;
   return (
     <span
       className={`tag tag--${variant}${className ? ` ${className}` : ''}`}
-      style={{ ...BASE_STYLE, ...styles }}
+      style={{ ...BASE_STYLE, ...styles, ...style }}
+      {...rest}
     >
       {label ?? children}
     </span>
