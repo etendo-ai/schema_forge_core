@@ -939,6 +939,29 @@ describe('generatePageComponent', () => {
 });
 
 // ---------------------------------------------------------------------------
+// recordToolbarOverflow — opt-in responsive record toolbar (ETP-5612)
+// ---------------------------------------------------------------------------
+
+describe('generatePageComponent — window.recordToolbarOverflow', () => {
+  function withWindow(overrides) {
+    const clone = JSON.parse(JSON.stringify(masterDetailContract));
+    clone.frontendContract.window = { ...clone.frontendContract.window, ...overrides };
+    return clone;
+  }
+
+  it('does NOT emit the prop when the flag is absent', () => {
+    const code = generatePageComponent('order', 'orderLine', masterDetailContract);
+    assert.ok(!code.includes('recordToolbarOverflow'), 'unset flag must not emit the prop');
+  });
+
+  it('emits the recordToolbarOverflow prop on DetailView when the flag is true', () => {
+    const code = generatePageComponent('order', 'orderLine', withWindow({ recordToolbarOverflow: true }));
+    const detailView = code.slice(code.indexOf('<DetailView'), code.indexOf('/>', code.indexOf('<DetailView')));
+    assert.match(detailView, /\n\s+recordToolbarOverflow\n/);
+  });
+});
+
+// ---------------------------------------------------------------------------
 // hideDeleteButton — unconditional Delete-button hide (ETP-4429)
 // ---------------------------------------------------------------------------
 
