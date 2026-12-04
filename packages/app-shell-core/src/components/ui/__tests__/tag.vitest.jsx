@@ -1,3 +1,4 @@
+// @covers packages/app-shell-core/src/components/ui/tag.jsx
 import { render, screen } from '@testing-library/react';
 import { Tag } from '../tag';
 
@@ -37,5 +38,13 @@ describe('Tag', () => {
     render(<Tag label="cls" className="extra" />);
     const el = screen.getByText('cls');
     expect(el.className).toContain('extra');
+  });
+
+  it('forwards extra props to the span and merges style after the token styles', () => {
+    render(<Tag label="x" data-testid="t" aria-label="al" title="ti" style={{ color: 'rgb(1, 2, 3)' }} />);
+    const el = screen.getByTestId('t');
+    expect(el).toHaveAttribute('aria-label', 'al');
+    expect(el).toHaveAttribute('title', 'ti');
+    expect(el).toHaveStyle({ color: 'rgb(1, 2, 3)', whiteSpace: 'nowrap' });
   });
 });

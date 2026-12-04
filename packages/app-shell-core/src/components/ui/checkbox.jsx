@@ -2,7 +2,7 @@ import { useRef, useEffect, forwardRef } from 'react';
 import { cn } from '../../lib/utils.js';
 
 const Checkbox = forwardRef(function Checkbox(
-  { checked, indeterminate, disabled, onChange, onClick, className, ...props },
+  { checked, indeterminate, disabled, onChange, onClick, className, children, ...props },
   _ref
 ) {
   const inputRef = useRef(null);
@@ -29,7 +29,9 @@ const Checkbox = forwardRef(function Checkbox(
     // input — a double toggle that cancels itself out. Fixes ETP-5067.
     <label
       className={cn(
-        'group relative flex items-center justify-center outline-none cursor-pointer focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2',
+        'group relative flex items-center outline-none cursor-pointer focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2',
+        // children = visible text: clickable and names the input, no sibling + aria-label needed.
+        children != null ? 'gap-2 justify-start' : 'justify-center',
         disabled && 'cursor-not-allowed',
         className
       )}
@@ -72,6 +74,7 @@ const Checkbox = forwardRef(function Checkbox(
           <div className="w-2 h-[2px] bg-white rounded-sm" />
         )}
       </div>
+      {children}
     </label>
   );
 });

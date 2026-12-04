@@ -14,7 +14,7 @@
     "cli/src/data-fixes/run.js": {
       "reason": "divergent: schema_forge has features core lacks and vice versa; needs owner decision",
       "core": "0fa17ad7c0675f3fb8844ab13e145cbf3bc7bc78ff173217e0c62f859c203388",
-      "schema_forge": "73ccc3dd7f31819d15368cade162966fe046b084d176452a4bde79e22ae96cc3"
+      "schema_forge": "0ed9718d5eec7e776a258f16f9f8a4d4062a090a88e2416c91eae5f0b12338c5"
     },
     "cli/src/data-fixes/tui.js": {
       "reason": "divergent: needs owner decision",
@@ -24,7 +24,7 @@
     "cli/src/data-fixes/parse-fix.js": {
       "reason": "divergent: needs owner decision",
       "core": "ff4f8b6dd40163618826e61ec581316826155f2d40eca01a63fc419f32b33831",
-      "schema_forge": "ec7370a80dfbfc1ea1759959d25d75bc58de16b16285efab138f6f7280e4ac7e"
+      "schema_forge": "c82d1cb6e25fa701eccabd14386d56f238bed8cdbff85d9916121d580371752d"
     },
     "scripts/add-data-testid.cjs": {
       "reason": "divergent: needs owner decision",
@@ -49,7 +49,7 @@
     "cli/test/data-fixes-run.test.js": {
       "reason": "follows cli/src/data-fixes/run.js",
       "core": "af211ee809d6eff0be799a44181f818dc25efbed1e63120cc0ee6d1f29d8eb43",
-      "schema_forge": "0d841feccd46d20d7b983a311a516125fd5ecc9872cc61b1cd45286de7bfeca6"
+      "schema_forge": "bd08930b24c508ff07bd931c0b6ffba53b530d480dbf607dc9399ae1279a29ad"
     }
   },
   "identical": {
