@@ -157,6 +157,12 @@ function rectKey(el) {
  * scrolled). Bounded by `timeoutMs`: on timeout the caller moves and clicks
  * anyway, like `settleTarget`, so a scroll that never settles cannot stall the
  * tour. A no-op without a layout engine (jsdom).
+ *
+ * @param {Element} el the hop's element
+ * @param {{doc?: Document, signal?: AbortSignal, reducedMotion?: boolean,
+ *          timeoutMs?: number, intervalMs?: number}} options `timeoutMs` caps the
+ *          settle wait (default 1000), `intervalMs` is the sampling period (50)
+ * @returns {Promise<void>}
  */
 export async function scrollHopIntoView(
   el,

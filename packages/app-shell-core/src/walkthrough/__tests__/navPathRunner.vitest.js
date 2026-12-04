@@ -115,7 +115,12 @@ describe('runNavPath scroll-into-view', () => {
 
   it('aborting while the scroll settles reaches neither moveCursor nor click', async () => {
     const el = buildHop();
-    el.scrollIntoView = vi.fn(() => { setTimeout(() => el.moveTo(400), 400); setTimeout(() => el.moveTo(500), 30); });
+    el.scrollIntoView = vi.fn(() => {
+      // The rect moves at 30 ms, so the abort below lands mid-settle; the
+      // final position would only arrive at 400 ms.
+      setTimeout(() => el.moveTo(500), 30);
+      setTimeout(() => el.moveTo(400), 400);
+    });
     const moveCursor = vi.fn(async () => {});
     const click = vi.fn();
     const controller = new AbortController();
