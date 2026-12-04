@@ -23,8 +23,8 @@ describe('DialogContent close button', () => {
     expect(btn.querySelector('.sr-only')).toHaveTextContent('Cerrar');
   });
 
-  it('falls back to the key without a locale dictionary', () => {
+  it('falls back to English Close without a locale dictionary', () => {
     render(body);
-    expect(screen.getByRole('button', { name: 'close' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Close' })).toBeInTheDocument();
   });
 });
