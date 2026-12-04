@@ -251,4 +251,22 @@ describe('validateRow — import matches form and grid (ETP-4557 item 14)', () =
   it('reports one error for a phone that is too long and has bad characters', () => {
     assert.equal(validateRow({ phone: 'abcdefghijklmnopq' }, { phoneTargets: ['phone'] }).errors.length, 1);
   });
+  it('measures a url cell that carries a scheme on the stored host (the descriptor strips the scheme)', () => {
+    const host = `${'a'.repeat(54)}.com`;
+    assert.deepEqual(validateRow({ site: `https://${host}` }, urlOpts).errors, []);
+    const r = validateRow({ site: `HTTPS://${'a'.repeat(57)}.com` }, urlOpts);
+    assert.deepEqual(r.errors.map((e) => e.code), ['MAX_LENGTH']);
+  });
+  it('words a phone length error with the declared limit, like the form and grid', () => {
+    const opts = { phoneTargets: ['phone'], fieldConstraints: { phone: { maxLength: 12 } } };
+    const [error] = validateRow({ phone: '1234567890123' }, opts).errors;
+    assert.equal(error.message, 'Maximum length is 12 characters');
+    const [bad] = validateRow({ phone: 'abc' }, { phoneTargets: ['phone'] }).errors;
+    assert.match(bad.message, /digits and the/);
+  });
+  it('keeps the other declared rules of a phone target (minLength) in import', () => {
+    const opts = { phoneTargets: ['phone'], fieldConstraints: { phone: { minLength: 9 } } };
+    assert.deepEqual(validateRow({ phone: '12345' }, opts).errors.map((e) => e.code), ['MIN_LENGTH']);
+    assert.deepEqual(validateRow({ phone: '+34 910 56 54 00' }, opts).errors, []);
+  });
 });

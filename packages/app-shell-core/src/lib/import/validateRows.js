@@ -71,34 +71,45 @@ function collectConstraintErrors(row, { emailTargets, phoneTargets, fieldConstra
   const constraintTargets = new Set([
     ...emailTargets, ...Object.keys(fieldConstraints), ...Object.keys(fieldIdentities),
   ]);
-  const fields = [...constraintTargets].filter((target) => !phoneTargets.includes(target)).map((target) => {
+  const fields = [...constraintTargets].map((target) => {
     const { required: _required, ...declared } = fieldConstraints[target] ?? {};
     const identity = { key: target, ...(fieldIdentities[target] ?? {}) };
     const inferred = target in fieldIdentities ? inferFormatConstraints(identity) : null;
     const base = emailTargets.includes(target) ? { format: 'email' } : (inferred ?? {});
-    return { name: target, validation: { ...base, ...declared } };
+    const validation = { ...base, ...declared };
+    if (phoneTargets.includes(target)) {
+      // Length and format of a phone are decided by `phoneErrorFor`; every other declared rule
+      // (minLength, ...) still applies, on the normalised value, like in the form and grid.
+      const { maxLength: _max, format: _format, ...rest } = validation;
+      return { name: target, validation: rest };
+    }
+    return { name: target, validation };
   });
-  // A website cell is a bare host ("acme.com") and the descriptor adds the scheme before sending,
-  // exactly like the form's `inputPrefix`: prepend it here so the engine `url` rule decides the
-  // FORMAT. Length is a property of the value the user typed (the adapter measures the stored
-  // value, without the prefix), so on a prefixed cell the length rules run on the raw cell below.
+  // A website cell is stored WITHOUT its scheme (the Contacts descriptor strips `http(s)://`,
+  // like the form's `inputPrefix` chip), so length is measured on that bare host, whether or not
+  // the cell carries a scheme. The engine `url` rule decides the FORMAT on a value with a scheme:
+  // prepend one to a bare cell here for that check only.
   const values = { ...row };
-  const lengthOnRaw = [];
+  for (const target of phoneTargets) {
+    if (!isBlank(row[target])) values[target] = normalizePhone(row[target]);
+  }
+  const lengthOnStored = [];
   const formatFields = fields.map((field) => {
     const { format, allowedSchemes, maxLength, minLength } = field.validation;
     const cell = row[field.name];
-    if (format !== 'url' || isBlank(cell) || /^[a-z][a-z0-9+.-]*:\/\//i.test(String(cell).trim())) return field;
-    values[field.name] = `${allowedSchemes?.[0] ?? 'https'}://${String(cell).trim()}`;
+    if (format !== 'url' || isBlank(cell)) return field;
+    const typed = String(cell).trim();
+    if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(typed)) values[field.name] = `${allowedSchemes?.[0] ?? 'https'}://${typed}`;
     const lengthRules = Object.fromEntries(Object.entries({ maxLength, minLength }).filter(([, v]) => v !== undefined));
-    if (Object.keys(lengthRules).length) lengthOnRaw.push({ name: field.name, validation: lengthRules });
+    if (Object.keys(lengthRules).length) lengthOnStored.push({ name: field.name, validation: lengthRules, stored: typed.replace(/^https?:\/\//i, '') });
     const { maxLength: _max, minLength: _min, ...rest } = field.validation;
     return { name: field.name, validation: rest };
   });
   const result = validateRecord({ fields: formatFields, values, operation: 'update' });
-  const lengthResult = lengthOnRaw.length
+  const lengthResult = lengthOnStored.length
     ? validateRecord({
-      fields: lengthOnRaw,
-      values: Object.fromEntries(lengthOnRaw.map((f) => [f.name, String(row[f.name]).trim()])),
+      fields: lengthOnStored.map(({ name, validation }) => ({ name, validation })),
+      values: Object.fromEntries(lengthOnStored.map((f) => [f.name, f.stored])),
       operation: 'update',
     })
     : { errors: {} };
@@ -131,7 +142,12 @@ function phoneErrorFor(target, value, declaredMaxLength, translate) {
     });
     if ((errors[target] ?? []).length) detail = { code: ERROR_CODES.INVALID_FORMAT, format: 'phone' };
   }
-  return detail && { target, ...detail, message: message('importErrorInvalidPhone', {}, translate) };
+  if (!detail) return null;
+  // Same wording per code as the form and grid: a length error names the target's own limit.
+  const text = detail.code === ERROR_CODES.MAX_LENGTH
+    ? constraintMessage(detail, translate)
+    : message('importErrorInvalidPhone', {}, translate);
+  return { target, ...detail, message: text };
 }
 
 /**
