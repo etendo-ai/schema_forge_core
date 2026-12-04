@@ -1,3 +1,4 @@
+// @covers packages/app-shell-core/src/components/ui/checkbox.jsx
 import { render, screen, fireEvent } from '@testing-library/react';
 import { Checkbox } from '../checkbox';
 
@@ -43,5 +44,21 @@ describe('Checkbox — nested in a clickable row (ETP-5067)', () => {
     fireEvent.click(visualBox);
 
     expect(toggle).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('Checkbox — children label', () => {
+  it('names the checkbox via children and toggles once when the text is clicked', () => {
+    const onChange = vi.fn();
+    render(<Checkbox checked={false} onChange={onChange}>Accept terms</Checkbox>);
+    expect(screen.getByText('Accept terms')).toBeVisible();
+    expect(screen.getByRole('checkbox', { name: 'Accept terms' })).toBeInTheDocument();
+    fireEvent.click(screen.getByText('Accept terms'));
+    expect(onChange).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps justify-center without children', () => {
+    render(<Checkbox checked={false} onChange={() => {}} aria-label="x" />);
+    expect(screen.getByRole('checkbox', { name: 'x' }).closest('label').className).toContain('justify-center');
   });
 });
