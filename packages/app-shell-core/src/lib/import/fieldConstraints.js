@@ -30,6 +30,10 @@ export function buildFieldIdentities(fields = []) {
  * and grid). An explicit declared format always wins over the inference, so a target declared
  * `email` or `url` is never a phone. ETP-4557: every one of them is normalised and measured the
  * same way, whichever way it was recognised.
+ * @param {{phoneTargets:string[], emailTargets:string[], fieldConstraints:Object<string,object>, fieldIdentities:Object<string,object>}} inputs
+ *   `phoneTargets`: targets declared `isPhone`; `emailTargets`: targets declared `isEmail`;
+ *   `fieldConstraints`: declared `validation` per target; `fieldIdentities`: `{ column, type }` per target.
+ * @returns {string[]} every target whose resolved format is phone, without duplicates.
  */
 export function resolvePhoneTargets({ phoneTargets, emailTargets, fieldConstraints, fieldIdentities }) {
   const phones = new Set(phoneTargets);
