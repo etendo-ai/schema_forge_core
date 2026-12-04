@@ -54,71 +54,75 @@ function constraintMessage(error, translate) {
   return message(key, described.params, translate);
 }
 
+const SCHEME_RE = /^[a-z][a-z0-9+.-]*:\/\//i;
+
+// `{ name, validation }` for one import target: inferred base (email target, or the compat
+// name inference from `fieldIdentities`) overridden by the declared constraint. A phone's
+// length and format are decided by `phoneErrorFor`; its other declared rules still apply.
+function importFieldDescriptor(target, { emailTargets, phoneTargets, fieldConstraints, fieldIdentities }) {
+  const { required: _required, ...declared } = fieldConstraints[target] ?? {};
+  const inferred = target in fieldIdentities
+    ? inferFormatConstraints({ key: target, ...fieldIdentities[target] })
+    : null;
+  const base = emailTargets.includes(target) ? { format: 'email' } : (inferred ?? {});
+  const validation = { ...base, ...declared };
+  if (phoneTargets.includes(target)) {
+    delete validation.maxLength;
+    delete validation.format;
+  }
+  return { name: target, validation };
+}
+
+// A website cell is stored WITHOUT its scheme (the Contacts descriptor strips `http(s)://`, like
+// the form's `inputPrefix` chip), so length is measured on that bare host, with or without a
+// scheme in the cell. The engine `url` rule decides the FORMAT on a value with a scheme, so a
+// bare cell gets one prepended for that check only. Returns the format-only field, the value to
+// check it on and the stored-length entry (null when there is no length rule).
+function splitUrlRules(field, cell) {
+  const { maxLength, minLength, ...formatRules } = field.validation;
+  const { allowedSchemes } = formatRules;
+  const typed = String(cell).trim();
+  const lengthRules = Object.fromEntries(Object.entries({ maxLength, minLength }).filter(([, v]) => v !== undefined));
+  return {
+    formatField: { name: field.name, validation: formatRules },
+    formatValue: SCHEME_RE.test(typed) ? cell : `${allowedSchemes?.[0] ?? 'https'}://${typed}`,
+    lengthField: Object.keys(lengthRules).length ? { name: field.name, validation: lengthRules } : null,
+    stored: typed.replace(/^https?:\/\//i, ''),
+  };
+}
+
 /**
  * Email format and any declared per-target `validation` (maxLength, minimum, ...) decided by the
- * shared declarative engine. Extracted from `validateRow` to keep its complexity bounded.
- * Phone-format targets are not decided here: `phoneErrorFor` gives them one error on the
- * normalised value.
+ * shared declarative engine (never a flow-local regex), with the compat name inference from
+ * `fieldIdentities` like the form and grid adapter. Phone-format targets get their length and
+ * format from `phoneErrorFor` (one error on the normalised value); empty values are valid.
  */
 function collectConstraintErrors(row, { emailTargets, phoneTargets, fieldConstraints, fieldIdentities, translate }) {
-  const errors = [];
-  // ETP-4557: email format and any declared per-target `validation` (maxLength, minimum, …)
-  // are decided by the shared declarative engine, never by a flow-local regex. `required` stays
-  // above (blank-cell semantics shared with the review queue). Empty values are valid.
-  // `fieldIdentities` carries `{ column, type }` per target so import infers email/website/phone
-  // from the field name exactly like the form and grid adapter do (compat inference, TEMPORARY
-  // until contracts declare `format`). An explicit declared constraint always wins.
-  const constraintTargets = new Set([
-    ...emailTargets, ...Object.keys(fieldConstraints), ...Object.keys(fieldIdentities),
-  ]);
-  const fields = [...constraintTargets].map((target) => {
-    const { required: _required, ...declared } = fieldConstraints[target] ?? {};
-    const identity = { key: target, ...(fieldIdentities[target] ?? {}) };
-    const inferred = target in fieldIdentities ? inferFormatConstraints(identity) : null;
-    const base = emailTargets.includes(target) ? { format: 'email' } : (inferred ?? {});
-    const validation = { ...base, ...declared };
-    if (phoneTargets.includes(target)) {
-      // Length and format of a phone are decided by `phoneErrorFor`; every other declared rule
-      // (minLength, ...) still applies, on the normalised value, like in the form and grid.
-      const { maxLength: _max, format: _format, ...rest } = validation;
-      return { name: target, validation: rest };
-    }
-    return { name: target, validation };
-  });
-  // A website cell is stored WITHOUT its scheme (the Contacts descriptor strips `http(s)://`,
-  // like the form's `inputPrefix` chip), so length is measured on that bare host, whether or not
-  // the cell carries a scheme. The engine `url` rule decides the FORMAT on a value with a scheme:
-  // prepend one to a bare cell here for that check only.
+  const targets = new Set([...emailTargets, ...Object.keys(fieldConstraints), ...Object.keys(fieldIdentities)]);
+  const inputs = { emailTargets, phoneTargets, fieldConstraints, fieldIdentities };
+  const formatFields = [];
+  const lengthFields = [];
   const values = { ...row };
-  for (const target of phoneTargets) {
-    if (!isBlank(row[target])) values[target] = normalizePhone(row[target]);
-  }
-  const lengthOnStored = [];
-  const formatFields = fields.map((field) => {
-    const { format, allowedSchemes, maxLength, minLength } = field.validation;
-    const cell = row[field.name];
-    if (format !== 'url' || isBlank(cell)) return field;
-    const typed = String(cell).trim();
-    if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(typed)) values[field.name] = `${allowedSchemes?.[0] ?? 'https'}://${typed}`;
-    const lengthRules = Object.fromEntries(Object.entries({ maxLength, minLength }).filter(([, v]) => v !== undefined));
-    if (Object.keys(lengthRules).length) lengthOnStored.push({ name: field.name, validation: lengthRules, stored: typed.replace(/^https?:\/\//i, '') });
-    const { maxLength: _max, minLength: _min, ...rest } = field.validation;
-    return { name: field.name, validation: rest };
-  });
-  const result = validateRecord({ fields: formatFields, values, operation: 'update' });
-  const lengthResult = lengthOnStored.length
-    ? validateRecord({
-      fields: lengthOnStored.map(({ name, validation }) => ({ name, validation })),
-      values: Object.fromEntries(lengthOnStored.map((f) => [f.name, f.stored])),
-      operation: 'update',
-    })
-    : { errors: {} };
-  for (const field of fields) {
-    for (const error of [...(result.errors[field.name] ?? []), ...(lengthResult.errors[field.name] ?? [])]) {
-      errors.push({ target: field.name, code: error.code, message: constraintMessage(error, translate) });
+  const storedValues = {};
+  for (const target of targets) {
+    const field = importFieldDescriptor(target, inputs);
+    if (phoneTargets.includes(target) && !isBlank(row[target])) values[target] = normalizePhone(row[target]);
+    if (field.validation.format !== 'url' || isBlank(row[target])) {
+      formatFields.push(field);
+      continue;
     }
+    const split = splitUrlRules(field, row[target]);
+    formatFields.push(split.formatField);
+    values[target] = split.formatValue;
+    storedValues[target] = split.stored;
+    if (split.lengthField) lengthFields.push(split.lengthField);
   }
-  return errors;
+  const formatErrors = validateRecord({ fields: formatFields, values, operation: 'update' }).errors;
+  const lengthErrors = lengthFields.length
+    ? validateRecord({ fields: lengthFields, values: storedValues, operation: 'update' }).errors
+    : {};
+  return [...targets].flatMap((target) => [...(formatErrors[target] ?? []), ...(lengthErrors[target] ?? [])]
+    .map((error) => ({ target, code: error.code, message: constraintMessage(error, translate) })));
 }
 
 /**
