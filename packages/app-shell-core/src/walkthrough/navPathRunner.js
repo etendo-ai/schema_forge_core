@@ -135,6 +135,55 @@ async function settleTarget(el, selector, { doc, signal, timeoutMs = 800, interv
   return current;
 }
 
+/** A position fingerprint used to tell whether an element is still moving. */
+function rectKey(el) {
+  const rect = el?.getBoundingClientRect?.();
+  return rect ? `${rect.top},${rect.left}` : '';
+}
+
+/**
+ * Scrolls a hop's element into view inside whatever scroll container holds it
+ * (the side menu, typically) and waits for the scroll to settle, so the cursor
+ * travels to -- and the click lands on -- an element the user can SEE. Without
+ * this, a menu item below the fold of a short viewport sends the cursor off
+ * screen and the click happens out of sight (ETP-5861).
+ *
+ * `block: 'nearest'` is a no-op for an element that is already visible and
+ * keeps the scroll minimal otherwise. Reduced motion scrolls instantly, so
+ * there is nothing to wait for.
+ *
+ * Settling = the element's position is unchanged for two consecutive samples
+ * (`scrollend` is not universally available and never fires when nothing
+ * scrolled). Bounded by `timeoutMs`: on timeout the caller moves and clicks
+ * anyway, like `settleTarget`, so a scroll that never settles cannot stall the
+ * tour. A no-op without a layout engine (jsdom).
+ */
+export async function scrollHopIntoView(
+  el,
+  { doc, signal, reducedMotion = false, timeoutMs = 1000, intervalMs = 50 } = {},
+) {
+  if (!hasLayout(doc) || typeof el?.scrollIntoView !== 'function') return;
+  el.scrollIntoView({
+    block: 'nearest',
+    inline: 'nearest',
+    behavior: reducedMotion ? 'auto' : 'smooth',
+  });
+  if (reducedMotion) return;
+
+  const deadline = Date.now() + timeoutMs;
+  let previous = rectKey(el);
+  let stable = 0;
+  while (Date.now() < deadline) {
+    if (signal?.aborted) return;
+    // eslint-disable-next-line no-await-in-loop -- a deliberate poll
+    await new Promise((resolve) => setTimeout(resolve, intervalMs));
+    const current = rectKey(el);
+    stable = current === previous ? stable + 1 : 0;
+    if (stable >= 2) return;
+    previous = current;
+  }
+}
+
 const defaultIsUserEvent = (event) => !!event?.isTrusted;
 
 function makeError(code, message, detail) {
@@ -145,8 +194,8 @@ function makeError(code, message, detail) {
 }
 
 /**
- * Walks the hops in order: wait for the element, animate the cursor to it, then
- * click it for real.
+ * Walks the hops in order: wait for the element, scroll it into view, animate
+ * the cursor to it, then click it for real.
  *
  * Resolution/rejection contract — the caller (the engine) decides what to do,
  * and in every rejecting case it falls back to the step's programmatic `route`:
@@ -231,6 +280,11 @@ export async function runNavPath(hops, options = {}) {
       el = await settleTarget(el, hop.target, { doc, signal });
       assertLive();
       if (moveCursor && isPointable(el, doc)) {
+        // Bring the hop into view BEFORE measuring it: the cursor must travel to
+        // its final on-screen position, not to where it was below the fold.
+        // eslint-disable-next-line no-await-in-loop -- hops are sequential by nature
+        await scrollHopIntoView(el, { doc, signal, reducedMotion });
+        assertLive();
         // Reduced motion: land on the target with no tween, but still click.
         // The lesson (which element, in which order) survives; only the travel
         // animation is dropped.
