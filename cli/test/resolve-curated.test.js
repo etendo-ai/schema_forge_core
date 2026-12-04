@@ -58,6 +58,7 @@ describe('resolveCurated', () => {
         detailEntity: null,
         salesTheme: false,
         noHeaderBorder: true,
+        recordToolbarOverflow: true,
         draftMode: {
           enabled: true,
           processField: 'documentAction',
@@ -122,6 +123,7 @@ describe('resolveCurated', () => {
       summaryFields: ['grandTotal'],
       salesTheme: false,
       noHeaderBorder: true,
+      recordToolbarOverflow: true,
       // ETP-3914 — rowQuickActions intentionally absent: feature is ON by default,
       // contract only carries the block when the user overrides defaults.
     });
