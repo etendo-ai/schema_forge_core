@@ -91,6 +91,19 @@ Pure functions (`cli/src/report-grouping.js`), shared by the SPA view and `/rend
 
 Functional reference: `docs/generated-custom-windows/report-general-ledger.md` in `etendo_schema_forge`.
 
+## Tax tree body (`body: 'taxes'`, ETP-6618)
+
+A contract with `"body": "taxes"` is the Tax Report's dynamic view (flag `dynamic-tax-report`, backend-only). Its data does not come from `/query` (which runs SQL contracts only): the screen POSTs straight to NEO `/sws/neo/tax-report`, whose handler answers `response.data = { purchase, sales, view }`. `view` is built by the handler only when the flag is on; it is the whole tree, already grouped, filtered, sorted and totalled (`{ groupBy, sort, sortDirection, search, taxIds, taxCategoryIds, sides: [{ side, ...amounts, invoiceCount, contactCount, groups }], kpis }`). Nothing in core recomputes an amount.
+
+On `/render`, `resolveReportData` adds `meta.taxes = buildRenderTaxes(data, params, contract, locale)` (`cli/src/report-grouping.js`) when `expandedGroups` is sent and the answer carries `view`; otherwise it returns null and the render is exactly the old one (rows stay the NEO object the legacy templates read).
+
+- `expandedGroups`: `'all'` (`TAX_EXPAND_ALL`), `'none'` (`TAX_EXPAND_NONE`), `'default'` (`TAX_EXPAND_DEFAULT`: every group open except the ones that list invoices) or comma-joined group keys.
+- `taxViewRows(view, isOpen)` flattens the tree into `{ kind: 'side' | 'group' | 'invoice', key, depth, ... }` rows, children only under open groups; `taxGroupOpener(expanded)` builds `isOpen`; `taxGroupKeys(view)` lists every group key (expand all).
+- KPI labels: `labels.kpi_<id>`, or `labels.kpi_<id>_withholding` when `taxType` is `withholding` (`taxKpiLabel`). Side labels: `labels.salesReceipts` / `labels.purchasesPayments`.
+- The contract must **not** declare a parameter named `groupBy`: `resolveGrouping` would fold the rows. The grouping, search and sort are view state the screen sends to NEO as `groupBy`, `search`, `sort`, `sortDirection` (plus `taxIds`, `taxCategoryIds`).
+
+Functional reference: `docs/generated-custom-windows/tax-report.md` in `etendo_schema_forge`.
+
 ## Columns by period (ETP-6239)
 
 **Compatibility: without `periods`, nothing changes.** `runReportSql`, `handleReportQuery`, the render and every response are exactly what they were; the new code only runs when the request carries `periods` AND the contract declares the period query. A contract without `sql.periodQuery` / `sql.splitPeriodQuery` ignores `periods`. That is what lets this ship to core `main` alone, ahead of the functional change that sends it (the report-server runs core `main`).

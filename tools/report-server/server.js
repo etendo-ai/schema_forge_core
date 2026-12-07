@@ -27,7 +27,7 @@ import { fileURLToPath } from 'node:url';
 import { registerReportHelpers, computeDocumentQrDataUrl, buildJsreportHelpersString } from '../../cli/src/report-html-helpers.js';
 import { listReportDescriptors } from '../../cli/src/report-descriptor.js';
 import { pickLabel, pickUiStrings, buildContractLabels } from '../../cli/src/report-i18n.js';
-import { resolveGrouping, buildNestedGroups, buildRenderAccountTree, buildRenderChartTree, buildRenderJournal, buildRenderLedger } from '../../cli/src/report-grouping.js';
+import { resolveGrouping, buildNestedGroups, buildRenderAccountTree, buildRenderChartTree, buildRenderJournal, buildRenderLedger, buildRenderTaxes } from '../../cli/src/report-grouping.js';
 import { applyPlaceholders } from '../../cli/src/report-sql.js';
 import { filterAndTransformParams } from '../../cli/src/report-filters.js';
 import { hydrateDocumentBranding, resolveCompanyLogoDataUrl } from '../../cli/src/report-branding.js';
@@ -365,6 +365,14 @@ function resolveReportData(result, params, locale) {
   if (isGroupsTreeRender(contract, params) && Array.isArray(rows)) {
     const groups = buildRenderGroupsTree(rows, params, contract, locale);
     return { ...resolveGrouping(contract, { ...params, groupBy: '' }, null, locale), rows: groups.rows, openingRows, chartMeta: groups.meta };
+  }
+
+  // ETP-6618: the Tax Report's dynamic view (flag `dynamic-tax-report`). NEO answers an object, not rows; its `view`
+  // is the tree the screen shows, and buildRenderTaxes cuts it to the groups the screen has open (`expandedGroups`).
+  // Without `expandedGroups` (old viewer) or without `view` (flag off) it returns null and nothing below changes.
+  const taxes = contract.body === 'taxes' && rows && !Array.isArray(rows) ? buildRenderTaxes(rows, params, contract, locale) : null;
+  if (taxes) {
+    return { ...resolveGrouping(contract, { ...params, groupBy: '' }, null, locale), rows, openingRows, chartMeta: { taxes } };
   }
 
   // Account-report tree reports (ETP-4899 — Profit & Loss, Balance Sheet): the
