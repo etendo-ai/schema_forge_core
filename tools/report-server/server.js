@@ -472,7 +472,8 @@ function respondRenderError(res, e) {
 async function renderReport(renderMatch, req, res) {
   const reportId = renderMatch[1];
   const body = await readBody(req);
-  const { format = 'html', limit, params = {}, locale = 'en_US' } = JSON.parse(body || '{}');
+  // `dynamicLabels` (ETP-6618): an interactive view's export names its filters as the panel does (report-filters.js).
+  const { format = 'html', limit, params = {}, locale = 'en_US', dynamicLabels = false } = JSON.parse(body || '{}');
 
   // ETP-5460: resolve identity from the session cookie BEFORE any report
   // data fetch — a missing/invalid/CSRF-rejected session must reach the SPA
@@ -502,7 +503,7 @@ async function renderReport(renderMatch, req, res) {
       rows, chartMeta, groupLabel, descriptionLabel, dimensionLabel, dimensionField, tbGroups, openingRows,
     } = resolveReportData(result, params, locale);
 
-    const activeFilters = filterAndTransformParams(params, contract, locale);
+    const activeFilters = filterAndTransformParams(params, contract, locale, { dynamicLabels: dynamicLabels === true });
 
     const artifactDir = join(ARTIFACTS_DIR, reportId);
     // Excel/CSV get their own flat, calculation-friendly template when the report
