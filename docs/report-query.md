@@ -91,6 +91,19 @@ Pure functions (`cli/src/report-grouping.js`), shared by the SPA view and `/rend
 
 Functional reference: `docs/generated-custom-windows/report-general-ledger.md` in `etendo_schema_forge`.
 
+## Tax tree body (`body: 'taxes'`, ETP-6618)
+
+A contract with `"body": "taxes"` is the Tax Report's dynamic view (flag `dynamic-tax-report`, backend-only). Its data does not come from `/query` (which runs SQL contracts only): the screen POSTs straight to NEO `/sws/neo/tax-report`, whose handler answers `response.data = { purchase, sales, view }`. `view` is built by the handler only when the flag is on; it is the whole tree, already grouped, filtered, sorted and totalled (`{ groupBy, sort, sortDirection, search, taxIds, taxCategoryIds, sides: [{ side, ...amounts, invoiceCount, contactCount, groups }], kpis }`). Nothing in core recomputes an amount.
+
+On `/render`, `resolveReportData` adds `meta.taxes = buildRenderTaxes(data, params, contract, locale)` (`cli/src/report-grouping.js`) when `expandedGroups` is sent and the answer carries `view`; otherwise it returns null and the render is exactly the old one (rows stay the NEO object the legacy templates read).
+
+- `expandedGroups`: `'all'` (`TAX_EXPAND_ALL`), `'none'` (`TAX_EXPAND_NONE`), `'default'` (`TAX_EXPAND_DEFAULT`: every group open except the ones that list invoices) or comma-joined group keys.
+- `taxViewRows(view, isOpen)` flattens the tree into `{ kind: 'side' | 'group' | 'invoice', key, depth, side, path, ... }` rows, children only under open groups (`path`: the titles of the row's groups, outermost first; a rate group's title is `21 %`). `buildRenderTaxes` adds `sideLabel` and `pathText` (`path` joined with ` › `) to every row, so the flat Excel / CSV sheets can name each row's side and groups; `taxGroupOpener(expanded)` builds `isOpen`; `taxGroupKeys(view)` lists every group key (expand all).
+- KPI labels: `labels.kpi_<id>`, or `labels.kpi_<id>_withholding` when `taxType` is `withholding` (`taxKpiLabel`). Side labels: `labels.salesReceipts` / `labels.purchasesPayments`.
+- The contract must **not** declare a parameter named `groupBy`: `resolveGrouping` would fold the rows. The grouping, search and sort are view state the screen sends to NEO as `groupBy`, `search`, `sort`, `sortDirection` (plus `taxIds`, `taxCategoryIds`).
+
+Functional reference: `docs/generated-custom-windows/tax-report.md` in `etendo_schema_forge`.
+
 ## Columns by period (ETP-6239)
 
 **Compatibility: without `periods`, nothing changes.** `runReportSql`, `handleReportQuery`, the render and every response are exactly what they were; the new code only runs when the request carries `periods` AND the contract declares the period query. A contract without `sql.periodQuery` / `sql.splitPeriodQuery` ignores `periods`. That is what lets this ship to core `main` alone, ahead of the functional change that sends it (the report-server runs core `main`).
@@ -183,6 +196,10 @@ Functional reference for the first consumer, with the client side (Columnas, the
 ### Export filter grid: `excludeFromSummary` (ETP-6083)
 
 `filterAndTransformParams` (`cli/src/report-filters.js`, used by `/render` and the dev plugin) builds the filter grid printed in PDF/HTML headers. A contract parameter with `"excludeFromSummary": true` stays a live control in the viewer but is never printed. Use it for a parameter that only drives the interactive view, such as the `ledgerStart` `dateFrom` of a point-in-time balance. Section-level `excludeFromSummary` works the same way for a whole section. Absent or `false`: unchanged.
+
+### Export filter grid: `dynamicLabels` (ETP-6618)
+
+`filterAndTransformParams(params, contract, locale, { dynamicLabels })` picks each printed label in this order: the parameter's `dynamicLabel` (only when `dynamicLabels` is `true`), then `summaryLabel`, then `label`. `/render` reads `dynamicLabels` from the request body, next to `format`, `params` and `locale`. Only the literal `true` turns it on, so the export of an interactive view can name its filters as its panel does. Example: the Tax Report view sends `{ format: 'pdf', params, locale, dynamicLabels: true }`, and its `dateFrom` / `dateTo` print as Desde / Hasta. Absent or not `true`, as from the classic viewer and from Stock today, the grid prints `summaryLabel` / `label` exactly as before. The dev engine (`vite-plugins/report-api.js` in `etendo_schema_forge`) reads the same field.
 
 ## Shared DB pool, timeout and cancel (ETP-6146)
 
