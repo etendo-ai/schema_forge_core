@@ -197,6 +197,10 @@ Functional reference for the first consumer, with the client side (Columnas, the
 
 `filterAndTransformParams` (`cli/src/report-filters.js`, used by `/render` and the dev plugin) builds the filter grid printed in PDF/HTML headers. A contract parameter with `"excludeFromSummary": true` stays a live control in the viewer but is never printed. Use it for a parameter that only drives the interactive view, such as the `ledgerStart` `dateFrom` of a point-in-time balance. Section-level `excludeFromSummary` works the same way for a whole section. Absent or `false`: unchanged.
 
+### Export filter grid: `dynamicLabels` (ETP-6618)
+
+`filterAndTransformParams(params, contract, locale, { dynamicLabels })` picks each printed label in this order: the parameter's `dynamicLabel` (only when `dynamicLabels` is `true`), then `summaryLabel`, then `label`. `/render` reads `dynamicLabels` from the request body, next to `format`, `params` and `locale`. Only the literal `true` turns it on, so the export of an interactive view can name its filters as its panel does. Example: the Tax Report view sends `{ format: 'pdf', params, locale, dynamicLabels: true }`, and its `dateFrom` / `dateTo` print as Desde / Hasta. Absent or not `true`, as from the classic viewer and from Stock today, the grid prints `summaryLabel` / `label` exactly as before. The dev engine (`vite-plugins/report-api.js` in `etendo_schema_forge`) reads the same field.
+
 ## Shared DB pool, timeout and cancel (ETP-6146)
 
 `cli/src/report-db.js`. The report server (`tools/report-server/server.js`) keeps one module-level pool for `/render`, `/query`, the logo lookup and the selectors, capped at `REPORT_DB_POOL_MAX` pooled connections. Dedicated cancellation connections are an explicit exception to that cap, described below. `handleReportQuery` takes `pool` (shared, never ended) instead of `createPool` (per request, ended: the dev engine); `createPool` still works.
