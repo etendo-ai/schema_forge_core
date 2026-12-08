@@ -27,7 +27,7 @@ import { fileURLToPath } from 'node:url';
 import { registerReportHelpers, computeDocumentQrDataUrl, buildJsreportHelpersString } from '../../cli/src/report-html-helpers.js';
 import { listReportDescriptors } from '../../cli/src/report-descriptor.js';
 import { pickLabel, pickUiStrings, buildContractLabels } from '../../cli/src/report-i18n.js';
-import { resolveGrouping, buildNestedGroups, buildRenderAccountTree, buildRenderChartTree, buildRenderJournal, buildRenderLedger } from '../../cli/src/report-grouping.js';
+import { resolveGrouping, buildNestedGroups, buildRenderAccountTree, buildRenderChartTree, buildRenderJournal, buildRenderLedger, buildRenderTaxes } from '../../cli/src/report-grouping.js';
 import { applyPlaceholders } from '../../cli/src/report-sql.js';
 import { filterAndTransformParams } from '../../cli/src/report-filters.js';
 import { hydrateDocumentBranding, resolveCompanyLogoDataUrl } from '../../cli/src/report-branding.js';
@@ -367,6 +367,14 @@ function resolveReportData(result, params, locale) {
     return { ...resolveGrouping(contract, { ...params, groupBy: '' }, null, locale), rows: groups.rows, openingRows, chartMeta: groups.meta };
   }
 
+  // ETP-6618: the Tax Report's dynamic view (flag `dynamic-tax-report`). NEO answers an object, not rows; its `view`
+  // is the tree the screen shows, and buildRenderTaxes cuts it to the groups the screen has open (`expandedGroups`).
+  // Without `expandedGroups` (old viewer) or without `view` (flag off) it returns null and nothing below changes.
+  const taxes = contract.body === 'taxes' && rows && !Array.isArray(rows) ? buildRenderTaxes(rows, params, contract, locale) : null;
+  if (taxes) {
+    return { ...resolveGrouping(contract, { ...params, groupBy: '' }, null, locale), rows, openingRows, chartMeta: { taxes } };
+  }
+
   // Account-report tree reports (ETP-4899 — Profit & Loss, Balance Sheet): the
   // SQL returns the FLAT node list, and the indented tree (roll-up, formula
   // nodes, account-level cutoff) is assembled here, replacing `rows` so
@@ -464,7 +472,8 @@ function respondRenderError(res, e) {
 async function renderReport(renderMatch, req, res) {
   const reportId = renderMatch[1];
   const body = await readBody(req);
-  const { format = 'html', limit, params = {}, locale = 'en_US' } = JSON.parse(body || '{}');
+  // `dynamicLabels` (ETP-6618): an interactive view's export names its filters as the panel does (report-filters.js).
+  const { format = 'html', limit, params = {}, locale = 'en_US', dynamicLabels = false } = JSON.parse(body || '{}');
 
   // ETP-5460: resolve identity from the session cookie BEFORE any report
   // data fetch — a missing/invalid/CSRF-rejected session must reach the SPA
@@ -494,7 +503,7 @@ async function renderReport(renderMatch, req, res) {
       rows, chartMeta, groupLabel, descriptionLabel, dimensionLabel, dimensionField, tbGroups, openingRows,
     } = resolveReportData(result, params, locale);
 
-    const activeFilters = filterAndTransformParams(params, contract, locale);
+    const activeFilters = filterAndTransformParams(params, contract, locale, { dynamicLabels: dynamicLabels === true });
 
     const artifactDir = join(ARTIFACTS_DIR, reportId);
     // Excel/CSV get their own flat, calculation-friendly template when the report
