@@ -295,3 +295,22 @@ describe('filterAndTransformParams — the Stock report header (ETP-6417)', () =
     assert.equal(filterAndTransformParams({ thenBy: 'none' }, contract, 'en_US')[0].value, 'None');
   });
 });
+
+describe('filterAndTransformParams — dynamicLabels precedence', () => {
+  // server.test.js covers dynamicLabel vs label; this guards the order against summaryLabel and the plain fallback.
+  const contract = { parameters: [
+    { name: 'dateFrom', type: 'date', label: { es_ES: 'Desde Fecha' }, summaryLabel: { es_ES: 'Desde el' }, dynamicLabel: { es_ES: 'Desde' } },
+    { name: 'dateTo', type: 'date', label: { es_ES: 'Hasta Fecha' } },
+  ] };
+  const params = { dateFrom: '2026-01-01', dateTo: '2026-03-31' };
+  const cases = [
+    [undefined, ['Desde el', 'Hasta Fecha']],
+    [{ dynamicLabels: false }, ['Desde el', 'Hasta Fecha']],
+    [{ dynamicLabels: true }, ['Desde', 'Hasta Fecha']],
+  ];
+  for (const [opts, expected] of cases) {
+    it(`${JSON.stringify(opts)} prints ${expected.join(' / ')}`, () => {
+      assert.deepEqual(filterAndTransformParams(params, contract, 'es_ES', opts).map((f) => f.label), expected);
+    });
+  }
+});
