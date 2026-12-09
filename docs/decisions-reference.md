@@ -543,6 +543,12 @@ Entity keys use **camelCase from tabName** (e.g., `"header"`, `"lines"`, `"basic
 | `hideDelete` | boolean | _(inherits `window.hideDelete`)_ | **Per-entity API delete gate (ETP-4745).** `true` disables `DELETE` for this entity only; `false` opts it OUT of a `window.hideDelete` window, regaining `DELETE` even while other entities stay restricted. Wins over `window.hideDelete` in both directions, same precedence shape as `readOnly`. See [Entity HTTP Methods](#entity-http-methods-entitiesnamereadonly--entitiesnamemethods). |
 | `rowEdit` | boolean | `true` | **(ETP-6148)** `false` → `resolve-curated.js` carries `rowEdit: false` onto the curated entity, `generate-contract.js` (`applyEntityLevelFlags`) onto the frontend entity, and `generate-frontend.js` (`generateTableComponent`) emits `rowEditDisabled` on both `InlineLinesPanel` renders of the entity's generated Table. Nothing is emitted otherwise (byte-identical). The UI consumer is the app-shell `InlineLinesPanel`: no Edit action, no click-to-edit. |
 
+### OCR Memory (`entities.{name}.ocrMemory`)
+
+Declare `ocrMemory: { "sourceTextColumn": "EM_Etgo_OcrMemory" }` on an entity whose OCR workflow stores the original extracted line text. The option is optional and backend-only. The push resolves the column on the configured entity's AD table and stores its AD column ID on `ETGO_SF_ENTITY.OCR_MEMORY_COLUMN_ID`. The column must be an active, nullable, updatable, non-translated, non-encrypted String column backed by a bounded PostgreSQL VARCHAR column. Computed columns are ineligible. Define a dedicated internal column without an active AD field and keep it out of generic API reads and writes. Offline XML delta generation resolves the name against the available AD columns for the tab's table. It does not verify type, width, or AD field exposure from the cached metadata. Use a live push to validate those requirements before exporting the configuration.
+
+An entity without the option has no OCR memory mapping. Removing the option clears the prior mapping on the next push. Configuring it requires the GO database schema upgrade that adds the entity reference. A push without the option also works against earlier GO schemas. The runtime document flow owns when to record source text and which eligible documents to search.
+
 ### Entity HTTP Methods (`entities.{name}.readOnly` / `entities.{name}.methods`)
 
 Controls the per-entity HTTP method flags on `ETGO_SF_ENTITY`

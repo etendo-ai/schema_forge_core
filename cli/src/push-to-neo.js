@@ -795,6 +795,8 @@ export function buildDesiredEntitiesMap(schemaRawData, contract) {
       name,
       tabName: data.tabName || schemaFallback?.tabName || null,
       tableName: data.tableName || schemaFallback?.tableName || null,
+      tabId: data.tabId,
+      ocrMemory: data.ocrMemory,
       javaQualifier: data.javaQualifier ?? undefined,
       namedFilters: Array.isArray(data.namedFilters) && data.namedFilters.length > 0
         ? data.namedFilters
@@ -804,13 +806,26 @@ export function buildDesiredEntitiesMap(schemaRawData, contract) {
   return desired;
 }
 
+function resolveEntityIdForContractEntity(entity, entityMaps) {
+  const entityByTabId = entity.tabId && entityMaps.entityMapByTabId[entity.tabId];
+  if (entityByTabId || (entity.ocrMemory && entity.tabId)) {
+    return entityByTabId;
+  }
+  return (entity.tabName && entityMaps.entityMapByName[entity.tabName])
+    || (entity.tableName && entityMaps.entityMapByTableName[entity.tableName]);
+}
+
 async function renameEntitiesToContractNames(client, ctx, entityMaps) {
   const desiredEntities = buildDesiredEntitiesMap(ctx.schemaRawData, ctx.contract);
   if (desiredEntities.size === 0) return;
+  const supportsOcrMemory = await hasOcrMemoryColumn(client);
   for (const ent of desiredEntities.values()) {
-    const entityId = (ent.tabName && entityMaps.entityMapByName[ent.tabName])
-      || (ent.tableName && entityMaps.entityMapByTableName[ent.tableName]);
-    if (!entityId) continue;
+    const entityId = resolveEntityIdForContractEntity(ent, entityMaps);
+    if (!entityId) {
+      if (ent.ocrMemory) throw new Error(`Could not resolve NEO entity "${ent.name}" for OCR memory`);
+      continue;
+    }
+    await persistOcrMemoryColumn(client, supportsOcrMemory, ent, entityId);
     // Serialize declared process preconditions into the ETGO_SF_ENTITY row.
     // Written unconditionally (null when undeclared) so a stale DB value is
     // cleared, mirroring how field agentPrompt clears itself (ETP-4275).
@@ -841,6 +856,63 @@ async function renameEntitiesToContractNames(client, ctx, entityMaps) {
     entityMaps.entityMapByName[ent.name] = entityId;
   }
   console.log('       Entity names updated to contract names');
+}
+
+async function hasOcrMemoryColumn(client) {
+  const result = await client.query(
+    `SELECT EXISTS (
+       SELECT 1 FROM pg_attribute
+       WHERE attrelid = to_regclass('etgo_sf_entity') AND attname = 'ocr_memory_column_id'
+         AND attnum > 0 AND NOT attisdropped
+     ) AS supported`,
+  );
+  return result.rows[0]?.supported === true;
+}
+
+export async function persistOcrMemoryColumn(client, supportsOcrMemory, entity, entityId) {
+  if (!supportsOcrMemory) {
+    if (entity.ocrMemory) {
+      throw new Error('OCR memory requires the GO database update that adds ETGO_SF_ENTITY.OCR_MEMORY_COLUMN_ID');
+    }
+    return;
+  }
+
+  let columnId = null;
+  if (entity.ocrMemory) {
+    const { sourceTextColumn } = entity.ocrMemory;
+    const result = await client.query(
+      `SELECT c.ad_column_id
+       FROM etgo_sf_entity e
+       JOIN ad_tab tab ON tab.ad_tab_id = e.ad_tab_id
+       JOIN ad_table t ON t.ad_table_id = tab.ad_table_id
+       JOIN ad_column c ON c.ad_table_id = t.ad_table_id
+       JOIN pg_attribute physical ON physical.attrelid = to_regclass(lower(t.tablename))
+         AND physical.attname = lower(c.columnname)
+       WHERE e.etgo_sf_entity_id = $1 AND lower(c.columnname) = lower($2)
+         AND c.isactive = 'Y' AND c.ad_reference_id = '10' AND c.fieldlength > 0
+         AND c.ismandatory = 'N' AND c.iskey = 'N' AND c.isencrypted = 'N'
+         AND coalesce(c.isdesencryptable, 'N') = 'N' AND coalesce(c.istransient, 'N') = 'N'
+         AND c.isupdateable = 'Y' AND c.istranslated = 'N'
+         AND NULLIF(btrim(c.sqllogic), '') IS NULL AND c.computation_mode IS NULL
+         AND physical.attnum > 0 AND NOT physical.attisdropped AND NOT physical.attnotnull
+         AND physical.attgenerated = '' AND physical.atttypid = 'varchar'::regtype
+         AND physical.atttypmod - 4 >= c.fieldlength
+         AND NOT EXISTS (
+           SELECT 1 FROM ad_field f WHERE f.ad_column_id = c.ad_column_id AND f.isactive = 'Y'
+         )`,
+      [entityId, sourceTextColumn],
+    );
+    if (result.rows.length !== 1) {
+      throw new Error(`Invalid OCR memory column "${sourceTextColumn}" for entity "${entity.name}": expected one active optional physical String column on the entity table with no active AD field`);
+    }
+    columnId = result.rows[0].ad_column_id;
+  }
+
+  await client.query(
+    `UPDATE etgo_sf_entity SET ocr_memory_column_id = $1
+     WHERE etgo_sf_entity_id = $2 AND ocr_memory_column_id IS DISTINCT FROM $1`,
+    [columnId, entityId],
+  );
 }
 
 function resolveEntityIdForField(f, entityMaps) {
