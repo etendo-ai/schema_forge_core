@@ -59,7 +59,7 @@ Hidden parameters read by `buildRenderJournal` (`cli/src/report-grouping.js`):
 
 - `expandedEntries`: `'all'` (`JOURNAL_EXPAND_ALL`), `'none'` (`JOURNAL_EXPAND_NONE`) or comma-joined entry keys. Absent or blank: no `meta.journal`.
 - `entryKeys`: comma-joined keys to keep (`'none'` keeps nothing). Absent or blank: every entry.
-- `entrySort`: `date` or `entry`, optional `:desc`. Default `date` ascending. The sort is stable.
+- `entrySort`: `date` or `entry`, optional `:desc`. Default `date` ascending. The sort is stable. Both keys order by date, then entry number: the number restarts every fiscal year and follows the date within it, so this is fiscal year, then number (ETP-6513 CP-36). Groups appear in the sort order.
 - `entryGroupBy`: one of `JOURNAL_GROUPINGS` (`''`, `day`, `month`, `family`).
 
 Shape: `{ by, groups: [{ key, label, entries, debit, credit }], totals: { debit, credit, entries, unbalanced } }`. Each entry: `key, factAcctGroupId, date, entryNo, documentType, docBaseType, isReturn, documentNo, family, bpName, description, lines, debit, credit, balanced, partial, open`. `balanced` is the whole entry: the SQL returns `entry_balanced` (all the entry's lines, ignoring line filters such as account, contact or org) and `entry_partial` (the lines returned are not the whole entry) on every row; `toJournalEntries` uses them, and falls back to the sum of the lines received (`partial: false`) when the rows carry no `entry_balanced` (mock data). Group labels come from `journalGroupLabel` (the contract's `entryFamily` option label for `family`; `Intl` in UTC for `day` / `month`). The UI string `unbalanced` is in `REPORT_UI_STRINGS`.
