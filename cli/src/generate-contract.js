@@ -793,6 +793,15 @@ export function generateBackendContract(schema, rules = [], processes = []) {
     if (Array.isArray(entity.namedFilters) && entity.namedFilters.length > 0) {
       beEntity.namedFilters = entity.namedFilters;
     }
+    if (entity.ocrMemory) {
+      const { sourceTextColumn } = entity.ocrMemory;
+      const exposed = fields.some(field => field.visibility !== 'discarded'
+        && field.column?.toLowerCase() === sourceTextColumn.toLowerCase());
+      if (exposed) {
+        throw new Error(`OCR memory column "${sourceTextColumn}" in entity "${entity.name}" must stay outside the generic API contract`);
+      }
+      beEntity.ocrMemory = entity.ocrMemory;
+    }
     entities[entity.name] = beEntity;
 
     const searchableFields = entity.fields

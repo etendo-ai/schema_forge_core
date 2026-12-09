@@ -133,6 +133,32 @@ describe('computeWindowDelta', () => {
     });
   }
 
+  it('resolves the optional OCR memory mapping against the entity table and clears stale mappings', () => {
+    const contract = {
+      backendContract: {
+        entities: {
+          header: { tabId: 'T1', fields: [], ocrMemory: { sourceTextColumn: 'EM_OcrMemory' } },
+        },
+      },
+    };
+    const adColumns = [
+      { ad_table_id: 'OTHER', ad_column_id: 'WRONG', columnname: 'EM_OcrMemory' },
+      { ad_table_id: 'TBL1', ad_column_id: 'CORRECT', columnname: 'EM_OCRMEMORY' },
+    ];
+    const first = minimalDelta({ contract, adColumns });
+    const [row] = first.tables.ETGO_SF_ENTITY.upserts;
+    assert.equal(row.OCR_MEMORY_COLUMN_ID, 'CORRECT');
+    assert.deepEqual(first.tables.ETGO_SF_FIELD.upserts, []);
+    assert.throws(
+      () => minimalDelta({ contract, adColumns: adColumns.slice(0, 1) }),
+      /expected one AD column on the entity table/,
+    );
+    const cleared = minimalDelta({
+      prevSnapshot: { spec: first.tables.ETGO_SF_SPEC.upserts, entity: [row], field: [] },
+    });
+    assert.equal(cleared.tables.ETGO_SF_ENTITY.upserts[0].OCR_MEMORY_COLUMN_ID, null);
+  });
+
   it('produces spec upsert with correct shape', () => {
     const delta = minimalDelta();
     const specUpserts = delta.tables.ETGO_SF_SPEC.upserts;
