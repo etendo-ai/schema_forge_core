@@ -13,6 +13,7 @@ import {
   formatDuplicateFieldsError,
   loadConfig,
   buildDesiredEntitiesMap,
+  persistOcrMemoryColumn,
   buildFieldUpdateParams,
   coalesceDuplicateColumnFields,
   buildFieldGridOrderMap,
@@ -20,7 +21,7 @@ import {
   upsertPathField,
 } from '../src/push-to-neo.js';
 import { resolveCurated } from '../src/resolve-curated.js';
-import { generateBackendContract } from '../src/generate-contract.js';
+import { generateBackendContract, generateFrontendContract } from '../src/generate-contract.js';
 import { computeWindowDelta } from '../src/lib/neo-delta.js';
 
 function updateParams(visibility) {
@@ -1051,5 +1052,104 @@ describe('property-path field key — decisions → contract → push', () => {
     assert.equal(contractField.visibility, 'readOnly');
     assert.equal(params.isReadOnly, 'Y');
     assert.equal(deltaRow.ISREADONLY, 'Y');
+  });
+});
+
+describe('OCR memory entity configuration', () => {
+  const raw = {
+    window: { id: '1', name: 'Document' },
+    entities: [
+      { name: 'header', tableName: 'C_Invoice', tabId: '1', tabName: 'Header', fields: [] },
+      { name: 'lines', tableName: 'C_InvoiceLine', tabId: '2', tabName: 'Lines', fields: [] },
+    ],
+  };
+
+  const decisions = (ocrMemory) => ({
+    window: { name: 'Document' },
+    entities: { lines: { ocrMemory } },
+  });
+
+  it('carries the opt-in only to the configured backend entity', async () => {
+    const { schema } = await resolveCurated(raw, { rules: [] }, decisions({
+      sourceTextColumn: ' EM_Etgo_OcrMemory ',
+    }));
+    const backendContract = generateBackendContract(schema);
+    const frontendContract = generateFrontendContract(schema);
+    const desired = buildDesiredEntitiesMap(raw, { backendContract });
+    assert.deepEqual(backendContract.entities.lines.ocrMemory, { sourceTextColumn: 'EM_Etgo_OcrMemory' });
+    assert.equal(backendContract.entities.header.ocrMemory, undefined);
+    assert.equal(frontendContract.entities.lines.ocrMemory, undefined);
+    assert.equal(desired.get('Lines').tabId, '2');
+    assert.deepEqual(desired.get('Lines').ocrMemory, backendContract.entities.lines.ocrMemory);
+  });
+
+  it('rejects an invalid column decision', async () => {
+    await assert.rejects(
+      resolveCurated(raw, { rules: [] }, decisions({ sourceTextColumn: 'C_InvoiceLine.Description' })),
+      /Invalid ocrMemory.sourceTextColumn for entity "lines"/,
+    );
+  });
+
+  it('rejects a memory column also exposed as a generic field', async () => {
+    const rawWithField = {
+      ...raw,
+      entities: [raw.entities[0], {
+        ...raw.entities[1],
+        fields: [{ name: 'description', columnName: 'Description', type: 'string', visibility: 'editable' }],
+      }],
+    };
+    const config = decisions({ sourceTextColumn: 'Description' });
+    config.entities.lines.fields = { description: { visibility: 'editable' } };
+    const { schema } = await resolveCurated(rawWithField, { rules: [] }, config);
+    assert.throws(() => generateBackendContract(schema), /must stay outside the generic API contract/);
+  });
+
+  const configured = { name: 'lines', ocrMemory: { sourceTextColumn: 'EM_Etgo_OcrMemory' } };
+
+  function database(columns = []) {
+    const calls = [];
+    return {
+      calls,
+      async query(sql, params) {
+        calls.push({ sql, params });
+        return { rows: sql.startsWith('SELECT') ? columns : [] };
+      },
+    };
+  }
+
+  it('resolves the column within the entity AD table and writes the AD column ID', async () => {
+    const client = database([{ ad_column_id: 'COLUMN' }]);
+    await persistOcrMemoryColumn(client, true, configured, 'ENTITY');
+    assert.match(client.calls[0].sql, /c.ad_table_id = t.ad_table_id/);
+    assert.match(client.calls[0].sql, /physical.atttypid = 'varchar'::regtype/);
+    assert.match(client.calls[0].sql, /physical.atttypmod - 4 >= c.fieldlength/);
+    assert.match(client.calls[0].sql, /SELECT 1 FROM ad_field f WHERE f.ad_column_id = c.ad_column_id AND f.isactive = 'Y'/);
+    assert.deepEqual(client.calls[0].params, ['ENTITY', 'EM_Etgo_OcrMemory']);
+    assert.deepEqual(client.calls[1].params, ['COLUMN', 'ENTITY']);
+  });
+
+  it('rejects an absent or ineligible column before writing', async () => {
+    const client = database();
+    await assert.rejects(
+      persistOcrMemoryColumn(client, true, configured, 'ENTITY'),
+      /Invalid OCR memory column "EM_Etgo_OcrMemory" for entity "lines"/,
+    );
+    assert.equal(client.calls.length, 1);
+  });
+
+  it('clears old mappings when the entity no longer opts in', async () => {
+    const client = database();
+    await persistOcrMemoryColumn(client, true, { name: 'lines' }, 'ENTITY');
+    assert.deepEqual(client.calls[0].params, [null, 'ENTITY']);
+  });
+
+  it('skips writes on older GO databases and rejects a new opt-in', async () => {
+    const client = database();
+    await persistOcrMemoryColumn(client, false, { name: 'lines' }, 'ENTITY');
+    await assert.rejects(
+      persistOcrMemoryColumn(client, false, configured, 'ENTITY'),
+      /requires the GO database update/,
+    );
+    assert.deepEqual(client.calls, []);
   });
 });
