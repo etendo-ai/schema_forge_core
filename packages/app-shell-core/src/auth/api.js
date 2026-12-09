@@ -13,6 +13,7 @@ import {
 import { DEFAULT_API_TIMEOUT_MS, NetworkError } from './networkError.js';
 import { observeSessionConflictResponse } from './sessionConflict.js';
 import { featureRequestHeaders } from './featureContext.js';
+import { xhrFetch } from './xhrTransport.js';
 
 export function detectBaseUrl() {
   // Guarded so this module can be imported outside a browser. `plain node --test` runs
@@ -408,6 +409,21 @@ function harvestReadVersions(res, path, isOurs = () => true) {
  *   means GET) and none for any other method — see `TIMEOUT_BY_DEFAULT_METHODS`. `0` disables
  *   it; an explicit value applies to any method. Never forwarded to `fetch`. A long READ (a big
  *   export, a render served as GET) passes `timeout: 0`. See {@link fetchWithTimeout}.
+ * - `onUploadProgress` — ETP-6361: `({ loaded, total, lengthComputable }) => void`, called as the
+ *   request body is handed to the network. Opt-in: absent, the request goes through the global
+ *   `fetch` exactly as before; present, it goes through an XMLHttpRequest-based transport that
+ *   resolves the same `Response` (see ./xhrTransport.js), so every other behavior (auth headers,
+ *   CSRF, 401 handling, timeout, caller abort) is unchanged. Only meaningful for a request that
+ *   uploads a body. The percentage is bytes handed to the network stack, not bytes the server
+ *   has received: a buffering proxy can make it jump. A throwing callback never breaks the
+ *   request. When a stale CSRF proof makes `apiFetch` resend the request once, the progress
+ *   simply starts again from 0. With this transport the response settles only once the whole body
+ *   has arrived, so an explicit `timeout` also bounds the body download. On this path only
+ *   method/headers/body/credentials/signal are honored (cache, redirect, referrerPolicy,
+ *   keepalive, mode and priority are ignored; credentials 'omit' still sends same-origin
+ *   cookies), redirects are followed transparently and the Response has url '' and redirected
+ *   false, and aborting after the response resolved has no effect (the body is already
+ *   buffered). Never forwarded to `fetch`.
  *
  * A request that gets no HTTP answer at all rejects with a {@link NetworkError} whose message
  * is already localized, never the browser's `TypeError('Failed to fetch')` (ETP-5424). The
@@ -630,7 +646,7 @@ export function createApiFetch(baseUrl, getToken, onUnauthorized, scope) {
   return async function apiFetch(path, options = {}) {
     const {
       on401, credentials, baseUrl: baseUrlOverride, token: tokenOverride,
-      headers: extraHeaders, refreshVersion = true, timeout, feature, ...rest
+      headers: extraHeaders, refreshVersion = true, timeout, feature, onUploadProgress, ...rest
     } = options;
     // Legacy three-argument clients inherit the registered scope, including host wrappers
     // with a captured token. Explicit null opts out (bootstrap refresh owns its guard).
@@ -859,7 +875,9 @@ export function createApiFetch(baseUrl, getToken, onUnauthorized, scope) {
         ...withVersion,
         credentials: credentials || 'include',
         headers,
-      }, timeout ?? (TIMEOUT_BY_DEFAULT_METHODS.has(method) ? DEFAULT_API_TIMEOUT_MS : 0));
+      }, timeout ?? (TIMEOUT_BY_DEFAULT_METHODS.has(method) ? DEFAULT_API_TIMEOUT_MS : 0),
+      // ETP-6361: opt-in XHR transport for upload progress; `undefined` keeps the global `fetch`.
+      typeof onUploadProgress === 'function' ? (u, i) => xhrFetch(u, i, onUploadProgress) : undefined);
       let res = await send();
       // ETP-5195: the session went away while this was in flight. The response is not ours.
       if (!isOurs()) throw staleSessionError();
@@ -986,12 +1004,17 @@ async function recoverStaleCsrf(owner, res, sentProof) {
  *   serialized write's wait in the queue does not count against it. `0` disables it.
  * - Anything else passes through untouched. In particular the caller's own abort is still the
  *   caller's `AbortError`: a cancellation is not a failure and must not show an error.
+ *
+ * `transport` (ETP-6361) is the `fetch`-compatible function that carries the request; it defaults
+ * to the global `fetch`, resolved at call time. `apiFetch` passes the XHR transport only when the
+ * caller opted into `onUploadProgress`. On that transport the Response settles once the WHOLE
+ * body has arrived, so an explicit `timeout` also bounds the download, unlike with `fetch`.
  */
-async function fetchWithTimeout(url, init, timeout) {
+async function fetchWithTimeout(url, init, timeout, transport = fetch) {
   const callerSignal = init.signal;
   if (!(timeout > 0)) {
     try {
-      return await fetch(url, init);
+      return await transport(url, init);
     } catch (err) {
       throw toNetworkError(err);
     }
@@ -1004,7 +1027,7 @@ async function fetchWithTimeout(url, init, timeout) {
   }, timeout);
   const { signal, cleanup } = combineSignals(callerSignal, timer.signal);
   try {
-    return await fetch(url, { ...init, signal });
+    return await transport(url, { ...init, signal });
   } catch (err) {
     // The caller's abort wins even when the timer fired first and fetch rejected with the
     // timer's reason: they asked to stop, so they get their own reason back.
