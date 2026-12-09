@@ -1599,10 +1599,23 @@ describe('Journal entries (ETP-6513)', () => {
       assert.deepEqual(sortJournalEntries(es, 'date').map((e) => e.entryNo), [1, 3, 2]);
       assert.deepEqual(sortJournalEntries(es, 'date', 'desc').map((e) => e.entryNo), [2, 3, 1]);
     });
-    it('sorts by entry number, nulls last', () => {
-      const withNull = [...es, { ...es[0], key: 'x', entryNo: null }];
-      assert.deepEqual(sortJournalEntries(withNull, 'entry').map((e) => e.entryNo), [1, 2, 3, null]);
-      assert.deepEqual(sortJournalEntries(es, 'entry', 'desc').map((e) => e.entryNo), [3, 2, 1]);
+    // CP-36: the number restarts every fiscal year, so `entry` sorts by fiscal year, then number.
+    const twoYears = [
+      { key: 'a', date: '2026-01-01', entryNo: 1 }, { key: 'b', date: '2026-02-02', entryNo: 5 },
+      { key: 'c', date: '2025-11-03', entryNo: 9 }, { key: 'd', date: '2025-12-31', entryNo: 15 },
+      { key: 'e', date: '2026-01-20', entryNo: 3 }, { key: 'f', date: '2025-11-20', entryNo: 10 },
+    ];
+    it('sorts by entry number within each fiscal year, never interleaving two years', () => {
+      assert.deepEqual(sortJournalEntries(twoYears, 'entry').map((e) => e.entryNo), [9, 10, 15, 1, 3, 5]);
+      assert.deepEqual(sortJournalEntries(twoYears, 'entry', 'desc').map((e) => e.entryNo), [5, 3, 1, 15, 10, 9]);
+    });
+    it('within one fiscal year, sorts by entry number (same day included); a missing number goes last that day', () => {
+      const oneYear = [
+        { key: 'a', date: '2026-03-01', entryNo: 3 }, { key: 'b', date: '2026-01-10', entryNo: 1 },
+        { key: 'c', date: '2026-03-01', entryNo: null }, { key: 'd', date: '2026-03-01', entryNo: 2 },
+      ];
+      assert.deepEqual(sortJournalEntries(oneYear, 'entry').map((e) => e.entryNo), [1, 2, 3, null]);
+      assert.deepEqual(sortJournalEntries(oneYear, 'entry', 'desc').map((e) => e.entryNo), [null, 3, 2, 1]);
     });
     it('is stable for ties and does not mutate its input', () => {
       const a = { date: '2026-01-01', entryNo: 1, key: 'a' };
@@ -1645,6 +1658,18 @@ describe('Journal entries (ETP-6513)', () => {
       const bad = buildRenderJournal(rows, { expandedEntries: 'all', entrySort: 'bogus', entryGroupBy: 'bogus' }, contract);
       assert.equal(bad.by, '');
       assert.deepEqual(bad.groups[0].entries.map((e) => e.entryNo), [1, 3, 2]);
+    });
+    it('CP-36: the export sorts by fiscal year then number, and month groups follow that order', () => {
+      const span = [
+        line('n1', '2026-01-01', 1, 5, 5), line('n2', '2026-02-02', 5, 5, 5),
+        line('o1', '2025-11-03', 9, 5, 5), line('o2', '2025-12-31', 15, 5, 5),
+      ];
+      const asc = buildRenderJournal(span, { expandedEntries: 'all', entrySort: 'entry', entryGroupBy: 'month' }, contract);
+      assert.deepEqual(asc.groups.map((g) => g.key), ['2025-11', '2025-12', '2026-01', '2026-02']);
+      assert.deepEqual(asc.groups.flatMap((g) => g.entries.map((e) => e.entryNo)), [9, 15, 1, 5]);
+      const desc = buildRenderJournal(span, { expandedEntries: 'all', entrySort: 'entry:desc', entryGroupBy: 'month' }, contract);
+      assert.deepEqual(desc.groups.map((g) => g.key), ['2026-02', '2026-01', '2025-12', '2025-11']);
+      assert.deepEqual(desc.groups.flatMap((g) => g.entries.map((e) => e.entryNo)), [5, 1, 15, 9]);
     });
   });
 });

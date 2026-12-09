@@ -1199,18 +1199,23 @@ export function searchJournalEntries(entries, text, formatAmount = null) {
     .some((v) => v != null && String(v).toLowerCase().includes(needle)));
 }
 
-/** The sort keys of the Journal list. `entry` sorts by number, ties (two fiscal years) by date. */
+/** The sort keys of the Journal list. `entry` sorts by fiscal year, then number (ETP-6513 CP-36). */
 export const JOURNAL_SORTS = ['date', 'entry'];
 
-/** A stable sort of the entries by `date` (then number) or `entry` (then date); `desc` reverses it. */
-export function sortJournalEntries(entries, by = 'date', dir = 'asc') {
+/**
+ * A stable sort of the entries by `date` or `entry` (both: date, then number); `desc` reverses it.
+ * `entry` must order by fiscal year, then number: the number restarts at 1 every fiscal year
+ * (`entry_numbers` CTE). Inside a year the SQL numbers the entries in date order and fiscal years
+ * never overlap in dates, so date-then-number IS year-then-number, non-calendar years included.
+ * Do not sort `entry` by the number first: two fiscal years would interleave (1, 1, 2, 2...).
+ */
+export function sortJournalEntries(entries, _by = 'date', dir = 'asc') {
   const num = (e) => (e.entryNo == null ? Number.MAX_SAFE_INTEGER : Number(e.entryNo));
   const byDate = (a, b) => a.date.localeCompare(b.date);
   const byNo = (a, b) => num(a) - num(b);
-  const [first, second] = by === 'entry' ? [byNo, byDate] : [byDate, byNo];
   const sign = dir === 'desc' ? -1 : 1;
   return entries.map((e, i) => [e, i])
-    .sort(([a, ia], [b, ib]) => sign * (first(a, b) || second(a, b)) || ia - ib)
+    .sort(([a, ia], [b, ib]) => sign * (byDate(a, b) || byNo(a, b)) || ia - ib)
     .map(([e]) => e);
 }
 
