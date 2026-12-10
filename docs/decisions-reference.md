@@ -270,9 +270,12 @@ Any other key is forwarded verbatim to the component as `config`.
 ```
 
 - `spec` is the window's spec name (`apiPrediction.specName`) and `tableName` comes from `frontendContract.entities.<header>.tableName` — neither is configured in `decisions.json`. The record id reaches the component through the same channel DetailView uses for every custom tab (as with `AttachmentsTab`).
-- `visibleWhenCapability: 'customFields'` lets DetailView hide the tab for roles/tenants without the capability.
+- **Fail-closed capability gate:** `visibleWhenCapability: 'customFields'` makes DetailView show the tab only when `capabilities.customFields === true`, as served by `SFWindowAccessMap` (the backend evaluates the per-account `custom-fields` feature flag; the browser never does). Capabilities not loaded yet, or a map without the key, hide the tab, and a hidden tab is dropped before render, so its component never mounts and never calls the backend. Generating the tab is therefore safe for every tenant: `decisions.json` decides *where* the tab can exist, the capability decides *who* sees it.
 - **No `tableName` → no tab:** if the header entity has no `tableName` in the contract, the generator disables the tab and logs a `console.warn`, exactly like `attachments`.
 - **Layout gate:** the tab lives in the DetailView, so it is generated on every layout that renders one. `layoutType: "list-modal"` has no detail view; enabling `customFields` there is flagged by validator rule **F25** (`docs/pipeline-validator-reference.md`).
+- **A window must also be accepted by the backend.** `com.etendoerp.go` keeps the allowlist of windows that take custom fields (`CustomFieldTargets`, with each window's lock rule — `docs/product-attributes.md` there). Opting a window in here that the backend does not accept generates a tab whose record read answers 400 `custom_fields_window_not_allowed`, so the tab shows a load error instead of hiding; opting out a window the backend accepts leaves its values reachable only through the API.
+
+The runtime behaviour of the tab (self-hiding, hidden on a new record, server-decided read-only, save/discard, known limitations) belongs to the component, which lives in the functional repo (`etendo_schema_forge`, `tools/app-shell/src/components/custom-fields/CustomFieldsTab.jsx`); it is documented in that repo's `docs/decisions-reference.md` → *Custom fields*.
 
 ### Custom Panel Tabs (`window.customPanelTabs`)
 
