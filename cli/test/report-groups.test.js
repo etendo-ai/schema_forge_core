@@ -165,8 +165,22 @@ describe('buildGroupedTree — comparison', () => {
     assert.deepEqual([tree.kpis.productsWithStock, tree.kpis.productsWithStockRef], [2, 2]);
   });
 
-  it('with no comparison productsWithStockRef is null', () => {
-    assert.equal(buildGroupedTree(ROWS, { groupBy: 'warehouse' }).kpis.productsWithStockRef, null);
+  it('with no comparison productsWithStockRef and productsWithoutStockRef are null', () => {
+    const { kpis } = buildGroupedTree(ROWS, { groupBy: 'warehouse' });
+    assert.equal(kpis.productsWithStockRef, null);
+    assert.equal(kpis.productsWithoutStockRef, null);
+  });
+
+  it('productsWithoutStockRef is the products of the scope (the "of N" universe) minus productsWithStockRef', () => {
+    const rows = [
+      leaf('A', 'F', 'Had', { qty: 0, value: 0, qty_ref: 4, value_ref: 8 }),
+      leaf('A', 'F', 'Has', { qty: 3, value: 6, qty_ref: 0, value_ref: 0 }),
+      leaf('A', 'F', 'Neither', { qty: 0, value: 0, qty_ref: 0, value_ref: 0, in_report: false }),
+      leaf('A', 'F', 'NegativeThen', { qty: 1, value: 2, qty_ref: -2, value_ref: -4 }),
+    ];
+    const { kpis } = buildGroupedTree(rows, { groupBy: 'warehouse', compare: true });
+    assert.deepEqual([kpis.productCount, kpis.productsWithStockRef, kpis.productsWithoutStockRef], [4, 2, 2]);
+    assert.equal(kpis.productsWithoutStockRef, kpis.productCount - kpis.productsWithStockRef);
   });
 
   it('`compare: true` with rows that carry no reference reads them as zero, not as no comparison', () => {
@@ -265,6 +279,69 @@ describe('buildGroupedTree — cost, totals and KPIs', () => {
       assert.deepEqual(tree.rows, []);
       assert.deepEqual([tree.totals.qty, tree.totals.value, tree.kpis.productCount], [0, null, 0]);
     }
+  });
+});
+
+describe('buildGroupedTree — unit of measure', () => {
+  // 3.723 units + 2,5 kg: the quantities of different units cannot be added up (ETP-6417 QA, CP-26).
+  const MIXED = [
+    leaf('A', 'Food', 'Bread', { uom: 'Unit', qty: 3723, unit_cost: 1, value: 3723 }),
+    leaf('A', 'Food', 'Cheese', { uom: 'Kg', qty: 2.5, unit_cost: 10, value: 25 }),
+    leaf('B', 'Drinks', 'Water', { uom: 'Unit', qty: 10, unit_cost: 1, value: 10 }),
+    leaf('B', 'Drinks', 'Beer', { uom: 'Unit', qty: 5, unit_cost: 2, value: 10 }),
+  ];
+  const group = (tree, name) => tree.rows.find((r) => r.type === 'group' && r.name === name);
+
+  it('a group whose items share one unit carries it, and its quantity stays the sum', () => {
+    const b = group(buildGroupedTree(MIXED, { groupBy: 'warehouse' }), 'B');
+    assert.deepEqual([b.uom, b.qty, b.value], ['Unit', 15, 20]);
+  });
+
+  it('a group that mixes units has uom null (its quantity is not readable) but its value still sums', () => {
+    const a = group(buildGroupedTree(MIXED, { groupBy: 'warehouse' }), 'A');
+    assert.deepEqual([a.uom, a.value], [null, 3748]);
+  });
+
+  it('the totals carry the unit the whole answer shares, or null when it mixes several', () => {
+    assert.equal(buildGroupedTree(MIXED, { groupBy: 'warehouse' }).totals.uom, null);
+    assert.equal(buildGroupedTree(MIXED, { groupBy: 'warehouse' }).totals.value, 3768);
+    assert.equal(buildGroupedTree(MIXED.filter((r) => r.uom === 'Unit'), { groupBy: 'warehouse' }).totals.uom, 'Unit');
+  });
+
+  it('is judged at every level: a nested group may share a unit its parent does not', () => {
+    const tree = buildGroupedTree(MIXED, { groupBy: 'warehouse', thenBy: 'category' });
+    assert.deepEqual(['A', 'Food', 'Drinks'].map((n) => group(tree, n).uom), [null, null, 'Unit']);
+    assert.equal(buildGroupedTree(MIXED, { groupBy: 'category', thenBy: 'warehouse' }).rows.find((r) => r.type === 'group' && r.name === 'Drinks').uom, 'Unit');
+  });
+
+  it('every item carries its own unit, and a missing one is "" (a unit of its own: "" and "Unit" mix)', () => {
+    const items = buildGroupedTree(MIXED, { groupBy: 'none' }).rows.filter((r) => r.type === 'item');
+    assert.deepEqual(items.map((r) => r.uom).sort(), ['Kg', 'Unit', 'Unit', 'Unit']);
+    const noUom = [leaf('A', 'F', 'X', { uom: undefined }), leaf('A', 'F', 'Y', { uom: null })];
+    assert.equal(buildGroupedTree(noUom, { groupBy: 'warehouse' }).totals.uom, '');
+    assert.equal(buildGroupedTree([...noUom, leaf('A', 'F', 'Z')], { groupBy: 'warehouse' }).totals.uom, null);
+  });
+
+  it('a zero-stock item keeps its unit and a zero quantity', () => {
+    const item = buildGroupedTree([leaf('A', 'F', 'Empty', { uom: 'Kg', qty: 0, value: 0 })], { groupBy: 'none' }).rows[0];
+    assert.deepEqual([item.uom, item.qty], ['Kg', 0]);
+  });
+
+  it('leaves flagged out of the report do not decide whether a group mixes units', () => {
+    const rows = [leaf('A', 'F', 'In'), leaf('A', 'F', 'Out', { uom: 'Kg', qty: 0, value: 0, in_report: false })];
+    assert.equal(buildGroupedTree(rows, { groupBy: 'warehouse' }).totals.uom, 'Unit');
+  });
+
+  it('an empty answer has no unit to mix: ""', () => {
+    assert.equal(buildGroupedTree([], { groupBy: 'warehouse' }).totals.uom, '');
+  });
+
+  it('with a comparison the mixed unit applies to the reference and the variation alike (the render carries it for every export)', () => {
+    const rows = MIXED.map((r) => ({ ...r, qty_ref: 1, value_ref: 1 }));
+    const { rows: printed, meta } = buildRenderGroupsTree(rows, { groupBy: 'warehouse', compareDate: '2026-10-31' });
+    assert.equal(printed.find((r) => r.type === 'group' && r.name === 'A').uom, null);
+    assert.equal(meta.groupsTotals.uom, null);
+    assert.equal(meta.groupsItems.find((r) => r.product_name === 'Cheese').uom, 'Kg');
   });
 });
 
