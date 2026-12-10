@@ -37,10 +37,10 @@ const ROWS = [leaf('Alpha', 'Drinks', 'Water'), leaf('Alpha', 'Food', 'Cheese', 
 const contract = JSON.parse(HAVE ? read('inventory-stock-report/report-contract.json') : '{}');
 const params = { dateTo: '2026-12-01', compareDate: '2026-10-31', groupBy: 'warehouse', thenBy: 'category', measure: 'both' };
 
-function metaFor(over = {}) {
+function metaFor(over = {}, input = ROWS) {
   const p = { ...params, ...over };
   // No compared date, no compared columns: the leaves then carry no reference either (the build infers a comparison from them).
-  const leaves = p.compareDate ? ROWS : ROWS.map(({ qty_ref, unit_cost_ref, value_ref, ...rest }) => rest);
+  const leaves = p.compareDate ? input : input.map(({ qty_ref, unit_cost_ref, value_ref, ...rest }) => rest);
   const { rows, meta } = buildRenderGroupsTree(leaves, p, contract, 'es_ES');
   return { rows, data: { css: '', meta: { title: 'Stock', filters: [], params: p, locale: 'es_ES', labels: buildContractLabels(contract, 'es_ES'), isInteractive: false, ...meta }, rows } };
 }
@@ -69,6 +69,41 @@ describe('Stock templates render with the helpers the deployed report server reg
       const xlsx = compile('inventory-stock-report/template-groups-excel.hbs')(data);
       assert.match(xlsx, /<th>Grupo<\/th>/);
       assert.doesNotMatch(xlsx, /NaN/);
+    }
+  });
+
+  // CP-26: 3.723 units + 2,5 kg must never print as 3.725,5; every format reads the node's `uom` core computed.
+  it('a group that mixes units of measure prints "—" / nothing for its quantity in the PDF, CSV and Excel, and its value still sums', () => {
+    const mixed = [
+      leaf('Alpha', 'Food', 'Bread', { uom: 'Unit', qty: 3723, value: 3723, unit_cost: 1, qty_ref: 1, value_ref: 1 }),
+      leaf('Alpha', 'Food', 'Cheese', { uom: 'Kg', qty: 2.5, value: 25, unit_cost: 10, qty_ref: 1, value_ref: 10 }),
+      leaf('Beta', 'Drinks', 'Water', { uom: 'Unit', qty: 10, value: 10, unit_cost: 1, qty_ref: 1, value_ref: 1 }),
+    ];
+    for (const compareDate of ['2026-10-31', '']) {
+      for (const measure of ['both', 'units', 'value']) {
+        const { data } = metaFor({ measure, compareDate, thenBy: 'none' }, mixed);
+        const html = compile('inventory-stock-report/template-groups.hbs')(data);
+        const csv = compile('inventory-stock-report/template-groups-csv.hbs')(data);
+        const xlsx = compile('inventory-stock-report/template-groups-excel.hbs')(data);
+        const tag = `${measure}/${compareDate || 'no compare'}`;
+        assert.doesNotMatch(html + csv + xlsx, /3\.725|3725|3\.735|3735|NaN|undefined/, tag); // no sum of units and kg, in any format
+        assert.match(html, /<div class="kpi-label">Valor del stock<\/div>/, tag);
+        assert.doesNotMatch(html, /kpi-label">Unidades</, tag); // no units card
+        if (measure === 'value') {
+          assert.doesNotMatch(csv.split('\n')[0], /Cantidad|Unidad/, tag);
+          continue;
+        }
+        assert.match(csv.split('\n')[0], /Cantidad|Unidades \(/, tag);
+        assert.match(csv.split('\n')[0], /,Unidad(,|$)/, tag);
+        const alpha = csv.split('\n').find((l) => l.startsWith('Alpha,0,Grupo'));
+        assert.ok(alpha, tag);
+        // Core's node for Almacén Alpha mixes Unit and Kg: empty quantity and unit; the sibling product rows keep theirs.
+        assert.match(csv, /Bread,3723\.00,(?:[-\d.]*,)*Unit/, tag);
+        assert.match(csv, /Cheese,2\.50,(?:[-\d.]*,)*Kg/, tag);
+        if (measure === 'both') assert.match(alpha, /,,,3748\.00/, tag);
+        assert.match(html, /title="Unidades de medida distintas">—<\/td>/, tag);
+        assert.match(xlsx, /<th>Unidad<\/th>/, tag);
+      }
     }
   });
 
