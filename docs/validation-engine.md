@@ -9,8 +9,8 @@ same per-field `validation` object that flows through the Schema Forge pipeline
 returning **machine-readable error codes** — no i18n, no DOM, no field-name
 inference.
 
-This module **only builds the engine**. Wiring it into forms / grids / import is
-ETP-4557 (3/7).
+This module builds the engine. It is wired into forms / grids / import by ETP-4557
+(3/7) — see *Consumers (ETP-4557)* below.
 
 ## Location & import
 
@@ -162,3 +162,43 @@ node --test src/lib/validation/__tests__/*.test.js
 ```
 
 Also included in `npm test` for the package.
+
+
+## Consumers (ETP-4557)
+
+One contract, one code, every flow:
+
+| Flow | Entry point |
+|------|-------------|
+| Record create/edit save gate | `useEntity.getCoreFieldViolation` → `app-shell/src/lib/coreValidation.js` |
+| Form blur | `getFieldError` (same adapter) |
+| Native controls | `getNativeInputProps` (`maxLength`, `min`, `max`, `inputMode`, `aria-*`) |
+| Inline grid add-row / inline edit | `getFieldError` (DataTable, InlineLinesPanel) |
+| Import pre-validation + review-queue re-validation | `validateRow({ emailTargets, phoneTargets, fieldConstraints, fieldIdentities })` (`lib/import/validateRows.js`; the phone list is resolved by `resolvePhoneTargets` in `lib/import/fieldConstraints.js`); constraints come from `window.import.fields[].validation`, emitted by `generate-contract` |
+| Backend structured errors | `mapBackendFieldErrors` — only recognised codes are surfaced; raw messages never are |
+
+Presentation keys are shared (`fieldMaxLengthError`, `fieldMinLengthError`, `fieldMinValueError`,
+`fieldMaxValueError`, `sendModalInvalidEmail`, `phoneInvalidChars`, `websiteInsecureUrl`,
+`fieldInvalidValue`).
+
+### Compatibility policy for untouched legacy values
+
+- Forms validate only fields changed this session (plus, on a loaded record, a value equal to the
+  loaded one is skipped): a legacy-invalid value nobody touched never blocks an unrelated edit.
+- A changed value is always validated, as is every value of a new record.
+- Inline grid edits skip an unchanged cell and always validate a changed one.
+- Read-only / hidden fields are skipped. Contracts with no `validation` object only use the flat
+  `maxLength` / `min` the generated forms carry; flat `max` keeps its silent clamp.
+- `isEmailField` / `isWebsiteField` / `isPhoneField` in `recipientEdits.js` are **deprecated**; the
+  engine's temporary `compatAdapter` replaces them until contracts declare `format`.
+
+The code → i18n mapping is `describeValidationError` (exported from the engine); import only overrides the wording of the email and phone keys (`importErrorInvalidEmail`, `importErrorInvalidPhone`). `format: 'url'` now requires a domain-shaped host (two or more labels and an alphabetic TLD, or an IPv4 literal).
+
+`normalizePhone` and `PHONE_MAX_LENGTH` are re-exported from the engine entry point (ETP-4557): import, form and grid share one phone normaliser (whitespace removed), so the length that is checked is the length that is stored.
+
+Import matches the form and grid on these points (ETP-4557), and the generator emits a length only for text (ETP-4557):
+
+- **Phone targets.** Every target whose resolved format is `phone` is normalised and checked the same way: a declared `isPhone`, a declared `format: 'phone'`, or a phone recognised by field name (an explicit other `format` wins). `resolvePhoneTargets` (`lib/import/fieldConstraints.js`) builds the list; `ImportDialog` uses it both for validation and for the whitespace stripping before the send, so `+34 910 56 54 00` gives the same result in every flow.
+- **Raw column length.** `resolve-curated` copies the AD column length into `validation.maxLength` only for `string`, `text` and `textarea` fields; on foreign keys, booleans, dates and numbers it is a storage detail and is not emitted. An explicit `decisions.json` `maxLength` applies to any type.
+- **Phone length.** The limit is the target's declared `maxLength`; `PHONE_MAX_LENGTH` (15) is only the fallback when none is declared. It is measured on the normalised (stored) value and reported as `MAX_LENGTH` with `max`.
+- **Url length.** Import measures `maxLength` / `minLength` on the stored host: the trimmed cell without a leading `http(s)://`, because the Contacts descriptor strips the scheme before sending and the form stores only the suffix. A cell without a scheme gets `allowedSchemes[0]` prepended for the `format` check only. A phone's length error uses the same `fieldMaxLengthError` wording as the form and grid, with the target's declared limit; other declared rules of a phone target (e.g. `minLength`) still run on the normalised value.

@@ -9,3 +9,6 @@ export { validateRecord } from './validateRecord.js';
 export { ERROR_CODES } from './errorCodes.js';
 export { inferFormatConstraints, applyCompatFormats } from './compatAdapter.js';
 export { KNOWN_FORMATS } from './formats.js';
+export { describeValidationError } from './describeError.js';
+// ETP-4557 — the single phone normaliser (whitespace removed) shared by import, form and grid.
+export { normalizePhone, PHONE_MAX_LENGTH } from '../import/normalizePhone.js';
