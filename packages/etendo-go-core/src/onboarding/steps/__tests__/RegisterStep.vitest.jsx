@@ -442,20 +442,52 @@ describe('RegisterStep consent to promotional mail (ETP-6081)', () => {
     await screen.findByTestId('terms-dialog');
   }
 
-  it('shows the consent inside the terms dialog, ticked by default', async () => {
+  // ETP-6648 — the checkbox lives on the form, below the submit button and above the notice.
+  it('shows the consent on the form, unticked by default, between the submit and the notice', () => {
+    renderRegisterStep();
+
+    const checkbox = screen.getByTestId('register-marketing-consent');
+    expect(checkbox.checked).toBe(false);
+    expect(screen.getByTestId('register-marketing-consent-label').textContent)
+      .toContain('onboardingMarketingConsent');
+    const label = screen.getByTestId('register-marketing-consent-label');
+    const follows = Node.DOCUMENT_POSITION_FOLLOWING;
+    expect(screen.getByTestId('action-register-submit').compareDocumentPosition(label) & follows)
+      .toBeTruthy();
+    expect(label.compareDocumentPosition(screen.getByTestId('register-terms-notice')) & follows)
+      .toBeTruthy();
+  });
+
+  it('no longer asks for the consent inside the terms dialog, and links the terms on the website', async () => {
     renderRegisterStep();
     await openTerms();
 
-    const checkbox = screen.getByTestId('terms-marketing-consent');
-    expect(checkbox.checked).toBe(true);
-    expect(screen.getByTestId('terms-marketing-consent-label').textContent)
-      .toContain('onboardingMarketingConsent');
+    expect(screen.queryByTestId('terms-marketing-consent')).toBeNull();
+    const link = screen.getByTestId('terms-dialog-web-link');
+    expect(link.getAttribute('href')).toBe('https://etendo.ai/terminos-y-condiciones/');
+    expect(link.getAttribute('target')).toBe('_blank');
+    expect(link.getAttribute('rel')).toBe('noopener noreferrer');
+    expect(link.textContent).toContain('onboardingTermsViewOnWeb');
   });
 
-  it('sends the consent with a registration that never opened the terms', async () => {
+  it('sends no consent with a registration that leaves the checkbox as it is', async () => {
     api.registerAccount.mockResolvedValue({ csrfToken: 'csrf', account: { name: 'Ada' } });
     const { container } = renderRegisterStep({ handleRegisterSuccess: vi.fn() });
     fillValidForm(container);
+
+    fireEvent.submit(container.querySelector('form'));
+
+    await waitFor(() => expect(api.registerAccount).toHaveBeenCalledWith(
+      expect.any(Function), '', expect.objectContaining({ marketingConsent: false }),
+      expect.any(Object),
+    ));
+  });
+
+  it('sends the consent once the checkbox is ticked', async () => {
+    api.registerAccount.mockResolvedValue({ csrfToken: 'csrf', account: { name: 'Ada' } });
+    const { container } = renderRegisterStep({ handleRegisterSuccess: vi.fn() });
+    fillValidForm(container);
+    fireEvent.click(screen.getByTestId('register-marketing-consent'));
 
     fireEvent.submit(container.querySelector('form'));
 
@@ -465,34 +497,12 @@ describe('RegisterStep consent to promotional mail (ETP-6081)', () => {
     ));
   });
 
-  it('keeps an untick after the dialog closes and sends it', async () => {
-    api.registerAccount.mockResolvedValue({ csrfToken: 'csrf', account: { name: 'Ada' } });
-    const { container } = renderRegisterStep({ handleRegisterSuccess: vi.fn() });
-    fillValidForm(container);
-    await openTerms();
-    fireEvent.click(screen.getByTestId('terms-marketing-consent'));
-    fireEvent.click(screen.getByTestId('terms-dialog-close'));
-    await waitFor(() => expect(screen.queryByTestId('terms-dialog')).toBeNull());
-
-    await openTerms();
-    expect(screen.getByTestId('terms-marketing-consent').checked).toBe(false);
-    fireEvent.click(screen.getByTestId('terms-dialog-close'));
-    await waitFor(() => expect(screen.queryByTestId('terms-dialog')).toBeNull());
-    fireEvent.submit(container.querySelector('form'));
-
-    await waitFor(() => expect(api.registerAccount).toHaveBeenCalledWith(
-      expect.any(Function), '', expect.objectContaining({ marketingConsent: false }),
-      expect.any(Object),
-    ));
-  });
-
-  it('toggles once per click on the label text', async () => {
+  it('toggles once per click on the label text', () => {
     renderRegisterStep();
-    await openTerms();
 
     fireEvent.click(screen.getByText('onboardingMarketingConsent'));
 
-    expect(screen.getByTestId('terms-marketing-consent').checked).toBe(false);
+    expect(screen.getByTestId('register-marketing-consent').checked).toBe(true);
   });
 
   it('neither asks nor sends the consent for a company invitation', async () => {
@@ -500,10 +510,7 @@ describe('RegisterStep consent to promotional mail (ETP-6081)', () => {
     const { container } = renderRegisterStep({
       askPhone: false, registerHandler, handleRegisterSuccess: vi.fn(),
     });
-    await openTerms();
-    expect(screen.queryByTestId('terms-marketing-consent')).toBeNull();
-    fireEvent.click(screen.getByTestId('terms-dialog-close'));
-    await waitFor(() => expect(screen.queryByTestId('terms-dialog')).toBeNull());
+    expect(screen.queryByTestId('register-marketing-consent')).toBeNull();
     fillValidForm(container);
 
     fireEvent.submit(container.querySelector('form'));
