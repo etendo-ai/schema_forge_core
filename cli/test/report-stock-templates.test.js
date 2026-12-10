@@ -57,7 +57,30 @@ describe('Stock templates render with the helpers the deployed report server reg
 
   it('template-groups.hbs without a comparison renders too', () => {
     const html = compile('inventory-stock-report/template-groups.hbs')(metaFor({ compareDate: '' }).data);
-    assert.match(html, /Coste medio/);
+    assert.match(html, /<th class="cell-amount">Coste<\/th>/); // "Coste" (CP-27), no longer "Coste medio"
+    assert.doesNotMatch(html, /Coste medio/);
+  });
+
+  // CP-27: the cost shows on a product with no stock too (core ships its unit_cost); a product with no cost has none to show.
+  it('a product with no stock prints its cost in the PDF, CSV and Excel; one with no cost prints "—" / an empty cell; groups stay blank', () => {
+    const zero = [
+      leaf('Alpha', 'Food', 'Cheese', { qty: 0, value: 0, unit_cost: 2.5 }),
+      leaf('Alpha', 'Food', 'Salt', { qty: 0, value: null, unit_cost: null }),
+      leaf('Alpha', 'Food', 'Bread', { qty: 4, value: 8, unit_cost: 2 }),
+    ];
+    const { data } = metaFor({ compareDate: '', measure: 'both', thenBy: 'none' }, zero);
+    const html = compile('inventory-stock-report/template-groups.hbs')(data);
+    const row = (name) => html.split(`${name}</td>`)[1].split('</tr>')[0];
+    assert.match(row('Cheese'), /<td class="cell-amount">2,50<\/td>\s*<td class="cell-amount">0,00<\/td>/);
+    assert.match(row('Salt'), /<td class="cell-amount">—<\/td>\s*<td class="cell-amount">0,00<\/td>/); // no stock is worth nothing, cost or not
+    assert.match(row('Alpha'), /<td class="cell-amount"><\/td>/); // the group row: no cost
+    const csv = compile('inventory-stock-report/template-groups-csv.hbs')(data).split('\n');
+    assert.match(csv.find((l) => l.includes(',Cheese,')), /,0\.00,Unit,2\.50,0\.00$/);
+    assert.match(csv.find((l) => l.includes(',Salt,')), /,0\.00,Unit,,0\.00$/);
+    assert.match(csv.find((l) => l.startsWith('Alpha,0,Grupo')), /,Unit,,\d+\.00$/);
+    const xlsx = compile('inventory-stock-report/template-groups-excel.hbs')(data);
+    assert.match(xlsx, /<td>Unit<\/td><td data-cell-type="number">2\.5<\/td><td data-cell-type="number">0<\/td>/);
+    assert.match(xlsx, /<td>Unit<\/td><td data-cell-type="string"><\/td><td data-cell-type="number">0<\/td>/);
   });
 
   it('the CSV and Excel groups templates render with a comparison, per measure', () => {
@@ -104,6 +127,28 @@ describe('Stock templates render with the helpers the deployed report server reg
         assert.match(html, /title="Unidades de medida distintas">—<\/td>/, tag);
         assert.match(xlsx, /<th>Unidad<\/th>/, tag);
       }
+    }
+  });
+
+  // QA 2026-12-04: the headline value keeps its decimals, and a zero change is "—" in Var. % as in Var. (non-zero cases unchanged).
+  it('the PDF headline card keeps the cents and a zero change has no % in any format, while a real change keeps its %', () => {
+    const rows = [
+      leaf('Alpha', 'Food', 'Same', { qty: 10, value: 37.5, unit_cost: 3.75, qty_ref: 10, value_ref: 37.5 }),
+      leaf('Alpha', 'Food', 'Less', { qty: 5, value: 50, unit_cost: 10, qty_ref: 10, value_ref: 100 }),
+    ];
+    for (const measure of ['units', 'value']) {
+      const { data } = metaFor({ measure, thenBy: 'none' }, rows);
+      const html = compile('inventory-stock-report/template-groups.hbs')(data);
+      assert.match(html, /<div class="kpi-value">87,50 €<\/div>/); // 37,5 + 50: two decimals, not "88 €"
+      const tr = (name) => html.split(`${name}</td>`)[1].split('</tr>')[0];
+      assert.doesNotMatch(tr('Same'), /0,00 %/, measure);
+      assert.match(tr('Same'), /var-zero">—<\/td><td class="cell-amount">—<\/td>/, measure);
+      assert.match(tr('Less'), /-50,00 %/, measure); // a real change keeps its signed %
+      const csv = compile('inventory-stock-report/template-groups-csv.hbs')(data).split('\n');
+      assert.doesNotMatch(csv.find((l) => l.includes(',Same,')), /,0$/, measure); // no "0" % for no change
+      assert.match(csv.find((l) => l.includes(',Less,')), /-50(,|$)/, measure);
+      const xlsx = compile('inventory-stock-report/template-groups-excel.hbs')(data);
+      assert.match(xlsx, /<td data-cell-type="string"><\/td>/, measure);
     }
   });
 
