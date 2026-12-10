@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { dirname } from 'node:path';
 import { copyFile, mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { validatePipeline, classifyArtifact, getChangedArtifactsSince, parseCLIArgs, ruleF20, ruleF21, loadF20Allowlist } from '../src/validate-pipeline.js';
+import { validatePipeline, classifyArtifact, getChangedArtifactsSince, parseCLIArgs, ruleF20, ruleF21, ruleF25, loadF20Allowlist } from '../src/validate-pipeline.js';
 import { generateContract, splitWindowContractArtifacts } from '../src/generate-contract.js';
 import { generateAll } from '../src/generate-frontend.js';
 
@@ -1138,10 +1138,88 @@ describe('Rule F22 — customTabsAfterBottom + tabOrder', () => {
     assert.match(f22.message, /customPanelTabs\.pricing/);
   });
 
+  it('F22: customTabsAfterBottom with a tabOrder on customFields is blocked (ETP-6590)', async () => {
+    const tmpRoot = await mkdtemp(join(tmpdir(), 'sf-f22-'));
+    const dir = join(tmpRoot, 'window-f22-custom-fields');
+    try {
+      await mkdir(dir);
+      await copyFile(join(FIXTURES, 'window-f22-ok', 'contract.json'), join(dir, 'contract.json'));
+      await writeFile(join(dir, 'decisions.json'), JSON.stringify({
+        version: 'v2', window: { customTabsAfterBottom: true, customFields: { tabOrder: 3 } }, entities: {},
+      }));
+      const result = await runOnFixtures(['window-f22-custom-fields'], { artifactsRoot: tmpRoot });
+      const f22 = result.violations.find(v => v.rule === 'F22');
+      assert.ok(f22, 'F22 should fire for customFields.tabOrder under customTabsAfterBottom');
+      assert.match(f22.message, /customFields/);
+    } finally {
+      await rm(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
   it('F22: customTabsAfterBottom without any custom tabOrder passes', async () => {
     const result = await runOnFixtures(['window-f22-ok']);
     const f22 = result.violations.find(v => v.rule === 'F22');
     assert.ok(!f22, 'F22 should not fire when no custom tab declares tabOrder');
+  });
+});
+
+// ─── F25 — window.customFields on a layout without detail tabs (ETP-6590) ──
+
+describe('Rule F25 — customFields needs a layout with a detail view', () => {
+  async function runF25WithDecisions(windowCfg) {
+    const tmpRoot = await mkdtemp(join(tmpdir(), 'sf-f25-'));
+    try {
+      await writeFile(join(tmpRoot, 'decisions.json'), JSON.stringify({ version: 'v2', window: windowCfg, entities: {} }));
+      return await ruleF25(tmpRoot, 'tmp-window');
+    } finally {
+      await rm(tmpRoot, { recursive: true, force: true });
+    }
+  }
+
+  it('F25: customFields enabled on a list-modal window is blocked', async () => {
+    const result = await runOnFixtures(['window-f25-list-modal']);
+    const f25 = result.violations.find(v => v.rule === 'F25');
+    assert.ok(f25, 'F25 should fire when customFields is enabled on a list-modal window');
+    assert.equal(f25.severity, 'BLOCK');
+    assert.match(f25.message, /list-modal/);
+  });
+
+  it('F25: customFields on a default-layout window passes', async () => {
+    const result = await runOnFixtures(['window-f25-ok']);
+    assert.ok(!result.violations.find(v => v.rule === 'F25'));
+  });
+
+  it('F25: honors --skip=F25', async () => {
+    const result = await runOnFixtures(['window-f25-list-modal'], { skip: ['F25'] });
+    assert.ok(!result.violations.find(v => v.rule === 'F25'));
+  });
+
+  it('F25: an options object without enabled:false counts as enabled', async () => {
+    const v = await runF25WithDecisions({ layoutType: 'list-modal', customFields: { tabOrder: 2 } });
+    assert.equal(v?.rule, 'F25');
+  });
+
+  it('F25: customFields disabled (false or enabled:false) on list-modal passes', async () => {
+    assert.equal(await runF25WithDecisions({ layoutType: 'list-modal', customFields: false }), null);
+    assert.equal(await runF25WithDecisions({ layoutType: 'list-modal', customFields: { enabled: false } }), null);
+    assert.equal(await runF25WithDecisions({ layoutType: 'list-modal' }), null);
+  });
+
+  it('F25: layouts that still render a detail view (kanban, gallery) pass', async () => {
+    assert.equal(await runF25WithDecisions({ layoutType: 'kanban', customFields: true }), null);
+    assert.equal(await runF25WithDecisions({ layoutType: 'gallery', customFields: true }), null);
+  });
+
+  it('F25: an unparseable decisions.json is skipped instead of throwing', async () => {
+    const tmpRoot = await mkdtemp(join(tmpdir(), 'sf-f25-'));
+    try {
+      await writeFile(join(tmpRoot, 'decisions.json'), '{ not json');
+      const result = await ruleF25(tmpRoot, 'broken');
+      assert.equal(result.kind, 'skipped');
+      assert.equal(result.rule, 'F25');
+    } finally {
+      await rm(tmpRoot, { recursive: true, force: true });
+    }
   });
 });
 
