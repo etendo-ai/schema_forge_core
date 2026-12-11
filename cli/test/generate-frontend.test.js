@@ -234,6 +234,30 @@ describe('generateTableComponent', () => {
     assert.doesNotMatch(code, /#[0-9a-f]{3,8}|bg-gray-200/i);
   });
 
+  it('exposes the module-level columns as Component.listColumns inside the generated block (ETP-6654)', () => {
+    const code = generateTableComponent('order', masterDetailContract);
+    assert.ok(code.includes('OrderTable.listColumns = columns;'));
+    // Same array the table renders and reports: assigned after the component, before export,
+    // and inside the component generated block so a regeneration owns it.
+    const block = code.slice(
+      code.indexOf('sf-generated-start component:OrderTable'),
+      code.indexOf('sf-generated-end component:OrderTable'),
+    );
+    assert.ok(block.includes('OrderTable.listColumns = columns;'));
+    assert.ok(block.indexOf('OrderTable.listColumns') < block.indexOf('export default OrderTable'));
+  });
+
+  it('emits listColumns for a multiField column table too (ETP-6654)', () => {
+    const contract = structuredClone(singleEntityContract);
+    contract.frontendContract.entities.item.fields.push({
+      name: 'name', column: 'Name', type: 'string', tsType: 'string', visibility: 'editable',
+      grid: true, form: true, multiField: { parts: [{ field: 'name' }] },
+    });
+    const code = generateTableComponent('item', contract);
+    assert.ok(code.includes("type: 'multiField'"));
+    assert.ok(code.includes('ItemTable.listColumns = columns;'));
+  });
+
   it('imports DataTable from contract-ui', () => {
     const code = generateTableComponent('order', masterDetailContract);
     assert.ok(code.includes("import { DataTable, InlineLinesPanel } from '@/components/contract-ui'"));
