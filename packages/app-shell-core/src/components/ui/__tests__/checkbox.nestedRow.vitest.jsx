@@ -62,3 +62,34 @@ describe('Checkbox — children label', () => {
     expect(screen.getByRole('checkbox', { name: 'x' }).closest('label').className).toContain('justify-center');
   });
 });
+
+describe('Checkbox — glyph colour follows the box state (ETP-6284)', () => {
+  const boxOf = (name) => screen.getByRole('checkbox', { name }).closest('label').querySelector('div');
+
+  it('checked + enabled keeps the white check on primary', () => {
+    render(<Checkbox checked onChange={() => {}} aria-label="on" />);
+    const box = boxOf('on');
+    expect(box).toHaveClass('bg-primary', 'text-primary-foreground');
+    expect(box.querySelector('path')).toHaveAttribute('stroke', 'currentColor');
+  });
+
+  it('checked + disabled renders the check with the disabled colour, not white', () => {
+    render(<Checkbox checked disabled onChange={() => {}} aria-label="locked" />);
+    const box = boxOf('locked');
+    expect(box).toHaveClass('bg-muted', 'text-text-disabled');
+    expect(box).not.toHaveClass('text-primary-foreground');
+    const path = box.querySelector('path');
+    expect(path).not.toBeNull();
+    expect(path).toHaveAttribute('stroke', 'currentColor');
+    expect(path).not.toHaveAttribute('stroke', 'white');
+  });
+
+  it('indeterminate + disabled paints the dash with the current colour', () => {
+    render(<Checkbox indeterminate disabled onChange={() => {}} aria-label="mixed" />);
+    const box = boxOf('mixed');
+    expect(box).toHaveClass('text-text-disabled');
+    const dash = box.querySelector('div');
+    expect(dash).toHaveClass('bg-current');
+    expect(dash).not.toHaveClass('bg-white');
+  });
+});
