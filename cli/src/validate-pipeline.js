@@ -807,10 +807,55 @@ async function ruleF22(artifactDir, artifactName) {
   if (typeof win.attachments === 'object' && win.attachments?.tabOrder != null) {
     offendingKeys.push('attachments');
   }
+  if (typeof win.customFields === 'object' && win.customFields?.tabOrder != null) {
+    offendingKeys.push('customFields');
+  }
   if (offendingKeys.length === 0) return null;
   return violation('F22', artifactName, 'BLOCK',
     `window.customTabsAfterBottom is true, so tabOrder on ${offendingKeys.join(', ')} has no effect — those tabs render in a separate strip below bottomSection, outside the sorted tab list.`,
     'Remove window.customTabsAfterBottom, or remove tabOrder from the listed custom tab(s).');
+}
+
+// ─── F25 — window.customFields on a layout without a detail view ────────────
+// ETP-6590. The "Custom fields" tab is a DetailView custom tab. A `list-modal`
+// window has no drill-in detail view at all (generatePageComponent delegates to
+// generateListModalPage, which never builds customTabs), so enabling
+// window.customFields there is a silent no-op: the tab never appears.
+
+/**
+ * Whether `window.customFields` is enabled, mirroring the generator's gate
+ * (resolveCustomFieldsConfig): `true`, or an object without `enabled: false`.
+ * @param {unknown} cfg
+ */
+function isCustomFieldsEnabled(cfg) {
+  if (cfg === true) return true;
+  return typeof cfg === 'object' && cfg !== null && cfg.enabled !== false;
+}
+
+/** Layout types whose generated page renders no DetailView (so no detail tabs). */
+const LAYOUTS_WITHOUT_DETAIL_TABS = new Set(['list-modal']);
+
+/**
+ * F25: window.customFields enabled on a window whose layout renders no detail tabs.
+ * @param {string} artifactDir
+ * @param {string} artifactName
+ */
+export async function ruleF25(artifactDir, artifactName) {
+  const decisionsPath = join(artifactDir, 'decisions.json');
+  if (!(await fileExists(decisionsPath))) return null;
+  let decisions;
+  try {
+    decisions = JSON.parse(await readFile(decisionsPath, 'utf8'));
+  } catch {
+    return skipped('F25', artifactName, 'decisions.json could not be parsed — F25 check skipped');
+  }
+  const win = decisions?.window;
+  if (!isCustomFieldsEnabled(win?.customFields)) return null;
+  const layoutType = win.layoutType ?? 'default';
+  if (!LAYOUTS_WITHOUT_DETAIL_TABS.has(layoutType)) return null;
+  return violation('F25', artifactName, 'BLOCK',
+    `window.customFields is enabled but layoutType is '${layoutType}', which renders no detail view — the Custom fields tab is never generated.`,
+    'Remove window.customFields (or set it to false), or switch the window to a layout with a detail view.');
 }
 
 // ─── F24 — contract specName vs artifact directory name ─────────────────────
@@ -2341,6 +2386,7 @@ async function runWindowChecks({ artifactDir, artifactName, registryContent, roo
     { rule: 'F22', run: () => ruleF22(artifactDir, artifactName) },
     { rule: 'F23', run: () => ruleF23(artifactDir, artifactName, goSourcedataDir, root) },
     { rule: 'F24', run: () => ruleF24(artifactDir, artifactName) },
+    { rule: 'F25', run: () => ruleF25(artifactDir, artifactName) },
   ], skipSet);
 }
 
