@@ -1341,6 +1341,24 @@ function resolveAttachmentsConfig(windowConfig, layoutType, headerTableName, hea
   return { attachmentsEnabled, attachmentsOpts };
 }
 
+// ETP-6590 — window.customFields → "Custom fields" tab in the DetailView.
+// Unlike attachments, it is OFF by default on every layout: only an explicit
+// `true` or an options object (without `enabled: false`) turns it on. Like
+// attachments, it is disabled when the header entity has no tableName.
+export function resolveCustomFieldsConfig(windowConfig, headerTableName, headerEntity) {
+  const cfg = windowConfig?.customFields;
+  const isObject = typeof cfg === 'object' && cfg !== null;
+  let customFieldsEnabled = cfg === true || (isObject && cfg.enabled !== false);
+  const customFieldsOpts = isObject ? cfg : {};
+  if (customFieldsEnabled && !headerTableName) {
+    console.warn(
+      `[generate-frontend] CustomFieldsTab disabled for "${headerEntity}": header entity has no tableName in contract.`
+    );
+    customFieldsEnabled = false;
+  }
+  return { customFieldsEnabled, customFieldsOpts };
+}
+
 function getBreadcrumbLiteral(windowBreadcrumbOverride, windowCategory, windowLabel) {
   let bdcrum;
   if (windowBreadcrumbOverride !== undefined) {
@@ -1448,6 +1466,17 @@ function pushAttachmentsTab(attachmentsEnabled, attachmentsOpts, customTabItems,
   }
 }
 
+function pushCustomFieldsTab(customFields, customTabItems, headerTableName) {
+  if (!customFields?.enabled) return;
+  // tabOrder is an ordering concern for the tab strip, not a CustomFieldsTab display
+  // option, so it is excluded from the forwarded config (same as attachments).
+  const { tabOrder, ...restOpts } = customFields.opts ?? {};
+  const tabOrderPart = tabOrder != null ? `, tabOrder: ${tabOrder}` : '';
+  customTabItems.push(
+    `{ key: 'customFields', labelKey: 'customFields', Component: CustomFieldsTab, placement: 'tab', visibleWhenCapability: 'customFields'${tabOrderPart}, props: { spec: ${JSON.stringify(customFields.spec ?? null)}, tableName: ${JSON.stringify(headerTableName)}, config: ${JSON.stringify(restOpts)} } }`
+  );
+}
+
 function getListKpiCardsParts(windowConfig, specName) {
   const listKpiCardsConfig = windowConfig.listKpiCards ?? null;
   let listKpiCardsImport = '';
@@ -1503,7 +1532,11 @@ function buildCustomLinesParts(windowConfig, specName) {
   return {customLinesComp, customLinesImport, customLinesProp};
 }
 
-export function getCustomTabItems(relatedDocuments, customPanelTabs, attachmentsEnabled, attachmentsOpts, headerTableName, extraTabs) {
+/**
+ * @param {{ enabled: boolean, opts?: object, spec?: string }|null} [customFields]
+ *   ETP-6590 — resolved window.customFields (see resolveCustomFieldsConfig).
+ */
+export function getCustomTabItems(relatedDocuments, customPanelTabs, attachmentsEnabled, attachmentsOpts, headerTableName, extraTabs, customFields = null) {
   const customTabItems = [];
   if (relatedDocuments) {
     customTabItems.push(`{ key: 'related', labelKey: 'relatedDocuments', Component: RelatedDocuments }`);
@@ -1516,6 +1549,7 @@ export function getCustomTabItems(relatedDocuments, customPanelTabs, attachments
     );
   });
   pushAttachmentsTab(attachmentsEnabled, attachmentsOpts, customTabItems, headerTableName);
+  pushCustomFieldsTab(customFields, customTabItems, headerTableName);
   extraTabs.forEach(et => {
     const labelPart = et.labelKey ? `labelKey: '${et.labelKey}'` : `label: '${JSON.stringify(et.label)}'`;
     const tabOrderPart = et.tabOrder != null ? `, tabOrder: ${et.tabOrder}` : '';
@@ -2483,6 +2517,7 @@ export function generatePageComponent(headerEntity, detailEntity, contract) {
   const headerTableName = headerEntityContract?.tableName ?? null;
 
   let { attachmentsEnabled, attachmentsOpts } = resolveAttachmentsConfig(windowConfig, layoutType, headerTableName, headerEntity);
+  const { customFieldsEnabled, customFieldsOpts } = resolveCustomFieldsConfig(windowConfig, headerTableName, headerEntity);
 
   // Detect secondary child entities for additional tabs
   const secondaryTabsDecl = windowConfig.secondaryTabs;
@@ -2518,7 +2553,8 @@ export function generatePageComponent(headerEntity, detailEntity, contract) {
   //   { key, label, Component, placement?: 'tab' | 'footer', props?: {} }
   // `placement: 'tab'` renders as a main tab (Lines/Notes style);
   // `placement: 'footer'` (default) keeps the legacy chip-footer behavior.
-  const customTabItems = getCustomTabItems(relatedDocuments, customPanelTabs, attachmentsEnabled, attachmentsOpts, headerTableName, extraTabs);
+  const customTabItems = getCustomTabItems(relatedDocuments, customPanelTabs, attachmentsEnabled, attachmentsOpts, headerTableName, extraTabs,
+    { enabled: customFieldsEnabled, opts: customFieldsOpts, spec: specName });
   const customTabsProp = getCustomTabsProp(customTabItems);
 
   // hideDeleteWhenComplete prop
@@ -2632,6 +2668,8 @@ export function generatePageComponent(headerEntity, detailEntity, contract) {
 
   // Build optional import for the generic AttachmentsTab component
   const attachmentsImport = fragmentIf(attachmentsEnabled, `import { AttachmentsTab } from '@/components/attachments';\n`);
+  // ETP-6590 — generic CustomFieldsTab (window.customFields, opt-in).
+  const customFieldsImport = fragmentIf(customFieldsEnabled, `import { CustomFieldsTab } from '@/components/custom-fields';\n`);
 
   // Build optional imports for extra custom tabs (window.extraTabs in decisions.json)
   const extraTabsImport = getExtraTabsImport(extraTabs);
@@ -2801,7 +2839,7 @@ import { ListView } from '@/components/contract-ui/ListView.jsx';
 import { DetailView } from '@/components/contract-ui/DetailView.jsx';${windowAccessImport}${fragmentIf(customListIcons, `\nimport { SortIcon, RefreshIcon } from '@/components/ui/custom-icons';`)}${fragmentIf(menuActionsConfig.length > 0, `\nimport { toast } from 'sonner';`)}${wrapIf('\nimport { ', lineConfigSymbol, ` } from '@/hooks/useLineGrossAmount';`)}
 ${headerTableImport}
 import ${headerName}Form from './${headerName}Form';${(buildDetailImports(detailEntity, detailName, customLinesComp))}
-${fragmentIf(secondaryTabDefs.length > 0, `${secondaryTabsImports}\n`)}${formFooterImport}${customLinesImport}${primaryTabsImports}${listKpiCardsImport}${relatedDocsImport}${attachmentsImport}${extraTabsImport}${customCompImportBlock}import catalogs from './mockCatalogs';
+${fragmentIf(secondaryTabDefs.length > 0, `${secondaryTabsImports}\n`)}${formFooterImport}${customLinesImport}${primaryTabsImports}${listKpiCardsImport}${relatedDocsImport}${attachmentsImport}${customFieldsImport}${extraTabsImport}${customCompImportBlock}import catalogs from './mockCatalogs';
 ${(buildGalleryImport(isGallery, headerName, specName, headerEntity, galleryComponentName))}${(buildSidebarImport(isSidebar, headerName, specName, headerEntity, sidebarComponentName))}${(buildDetailHeaderImport(isGallery, isSidebar, headerName, specName, headerEntity, detailHeaderComponentName))}${statusBarImport}${confirmModalImport}
 
 const breadcrumb = ${getBreadcrumbLiteral(windowBreadcrumbOverride, windowCategory, windowLabel)};
