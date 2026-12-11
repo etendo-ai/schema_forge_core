@@ -1,6 +1,8 @@
-// Integration tests for the AttachmentsTab integration in generate-frontend.js.
-// These exercise the code paths around `windowConfig.attachments` and the
-// `layoutType` gate, validating the JSX output of generatePageComponent.
+// @covers cli/src/generate-frontend.js
+// Integration tests for the generic record tabs generate-frontend.js injects
+// into the DetailView customTabs: AttachmentsTab (`windowConfig.attachments`,
+// with its `layoutType` gate) and CustomFieldsTab (`windowConfig.customFields`,
+// ETP-6590), validating the JSX output of generatePageComponent.
 
 import { describe, it } from 'node:test';
 import { strict as assert } from 'node:assert';
@@ -14,7 +16,7 @@ import { generatePageComponent } from '../src/generate-frontend.js';
 // generator.
 // ---------------------------------------------------------------------------
 
-function buildContract({ layoutType = 'default', attachments } = {}) {
+function buildContract({ layoutType = 'default', attachments, customFields } = {}) {
   const windowCfg = {
     id: '143',
     name: 'Test Window',
@@ -23,6 +25,7 @@ function buildContract({ layoutType = 'default', attachments } = {}) {
   };
   if (layoutType !== 'default') windowCfg.layoutType = layoutType;
   if (attachments !== undefined) windowCfg.attachments = attachments;
+  if (customFields !== undefined) windowCfg.customFields = customFields;
 
   return {
     apiPrediction: {
@@ -153,5 +156,70 @@ describe('generate-frontend attachments integration', () => {
     const code = generatePageComponent('header', 'detail', contract);
     assert.ok(!code.includes("import { AttachmentsTab }"), 'should NOT import without tableName');
     assert.ok(!code.includes("Component: AttachmentsTab"), 'should NOT register without tableName');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// CustomFieldsTab (ETP-6590) — OFF by default on every layout; only an
+// explicit `true` or an options object turns it on.
+// ---------------------------------------------------------------------------
+
+describe('generate-frontend customFields integration (ETP-6590)', () => {
+  const IMPORT = "import { CustomFieldsTab } from '@/components/custom-fields';";
+
+  it('does not emit CustomFieldsTab by default (default layout, no key)', () => {
+    const code = generatePageComponent('header', 'detail', buildContract());
+    assert.ok(!code.includes(IMPORT), 'must NOT import CustomFieldsTab by default');
+    assert.ok(!code.includes('Component: CustomFieldsTab'), 'must NOT register the tab by default');
+    assert.ok(!code.includes("key: 'customFields'"));
+  });
+
+  it('does not emit CustomFieldsTab by default on non-default layouts either', () => {
+    const code = generatePageComponent('header', 'detail', buildContract({ layoutType: 'kanban' }));
+    assert.ok(!code.includes('Component: CustomFieldsTab'));
+  });
+
+  it('emits the import and the tab item when window.customFields is true', () => {
+    const code = generatePageComponent('header', 'detail', buildContract({ customFields: true }));
+    assert.ok(code.includes(IMPORT), 'must import CustomFieldsTab');
+    assert.match(
+      code,
+      /\{ key: 'customFields', labelKey: 'customFields', Component: CustomFieldsTab, placement: 'tab', visibleWhenCapability: 'customFields', props: \{ spec: "test-window", tableName: "C_Test", config: \{\} \} \}/,
+    );
+    // Attachments stay independent: still auto-enabled on the default layout.
+    assert.match(code, /Component: AttachmentsTab/);
+  });
+
+  it('emits tabOrder from an options object and strips it from the forwarded config', () => {
+    const code = generatePageComponent('header', 'detail', buildContract({ customFields: { tabOrder: 7, foo: 'bar' } }));
+    assert.match(code, /Component: CustomFieldsTab, placement: 'tab', visibleWhenCapability: 'customFields', tabOrder: 7, props:/);
+    assert.match(code, /config: \{"foo":"bar"\} \} \}/);
+    assert.doesNotMatch(code, /"tabOrder":7/);
+  });
+
+  it('omits CustomFieldsTab when window.customFields is false or { enabled: false }', () => {
+    for (const customFields of [false, { enabled: false, tabOrder: 2 }]) {
+      const code = generatePageComponent('header', 'detail', buildContract({ customFields }));
+      assert.ok(!code.includes(IMPORT), `must NOT import for ${JSON.stringify(customFields)}`);
+      assert.ok(!code.includes('Component: CustomFieldsTab'), `must NOT register for ${JSON.stringify(customFields)}`);
+    }
+  });
+
+  it('disables CustomFieldsTab with a warning when the header entity has no tableName', (t) => {
+    const warn = t.mock.method(console, 'warn', () => {});
+    const contract = buildContract({ customFields: true });
+    delete contract.frontendContract.entities.header.tableName;
+    const code = generatePageComponent('header', 'detail', contract);
+    assert.ok(!code.includes(IMPORT));
+    assert.ok(!code.includes('Component: CustomFieldsTab'));
+    assert.ok(
+      warn.mock.calls.some(c => String(c.arguments[0]).includes('CustomFieldsTab disabled for "header"')),
+      'must warn that the tab was disabled',
+    );
+  });
+
+  it('honors an explicit opt-in on a non-default layout that still renders a DetailView', () => {
+    const code = generatePageComponent('header', 'detail', buildContract({ layoutType: 'kanban', customFields: true }));
+    assert.match(code, /Component: CustomFieldsTab/);
   });
 });

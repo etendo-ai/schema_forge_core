@@ -1,3 +1,4 @@
+// @covers cli/src/generate-frontend.js
 import { describe, it } from 'node:test';
 import { strict as assert } from 'node:assert';
 import { resolveSecondaryTabDefs, buildSecondaryTabPropEntry, getCustomTabItems, generatePageComponent } from '../src/generate-frontend.js';
@@ -77,6 +78,25 @@ describe('custom tab tabOrder passthrough (ETP-4415)', () => {
   it('omits tabOrder on the attachments entry when not declared', () => {
     const items = getCustomTabItems(false, [], true, { accept: '.pdf' }, 'M_Product', []);
     assert.doesNotMatch(items[0], /tabOrder/);
+  });
+
+  it('emits tabOrder on the customFields entry when declared, and strips it from the config prop (ETP-6590)', () => {
+    const items = getCustomTabItems(false, [], false, {}, 'M_Product', [], { enabled: true, opts: { tabOrder: 4 }, spec: 'product' });
+    assert.equal(items.length, 1);
+    assert.match(items[0], /key: 'customFields'/);
+    assert.match(items[0], /tabOrder: 4/);
+    assert.match(items[0], /config: \{\}/);
+  });
+
+  it('places customFields after attachments and before extraTabs, and omits it when disabled (ETP-6590)', () => {
+    const extra = [{ key: 'extra', label: 'Extra', component: 'ExtraPanel' }];
+    const on = getCustomTabItems(false, [], true, {}, 'M_Product', extra, { enabled: true, opts: {}, spec: 'product' });
+    assert.deepEqual(on.map(i => i.match(/key: '([^']+)'/)[1]), ['attachments', 'customFields', 'extra']);
+    assert.doesNotMatch(on[1], /tabOrder/);
+    const off = getCustomTabItems(false, [], true, {}, 'M_Product', extra, { enabled: false, opts: {}, spec: 'product' });
+    assert.ok(!off.some(i => i.includes("key: 'customFields'")));
+    const omitted = getCustomTabItems(false, [], true, {}, 'M_Product', extra);
+    assert.ok(!omitted.some(i => i.includes("key: 'customFields'")));
   });
 });
 
