@@ -1,3 +1,4 @@
+// @covers packages/app-shell-core/src/components/contract-ui/AdvancedFilterBuilder.jsx
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
 import '@testing-library/jest-dom/vitest';
 import { render, screen, cleanup, within } from '@testing-library/react';
@@ -2986,5 +2987,98 @@ describe('ETP-5009 — pickers wait for the first distinct page', () => {
       expect(within(content).queryByTestId('Loader2__4eedf1')).not.toBeInTheDocument();
       expect(within(content).getByText('Seed Partner')).toBeInTheDocument();
     });
+  });
+});
+
+// ================================================================
+// `andOnly` columns: a condition the backend can only AND with the rest of the
+// filter (custom fields). In an OR draft the field picker keeps them out, except
+// on the row that already holds one, and OR is disabled while a row holds one.
+// ================================================================
+
+describe('AdvancedFilterBuilder — andOnly columns', () => {
+  const AND_ONLY_COLUMNS = [
+    { key: 'name', label: 'Name', type: 'text', column: 'Name' },
+    { key: 'amount', label: 'Amount', type: 'amount', column: 'Amount' },
+    { key: 'cf:color', label: 'Color', type: 'string', andOnly: true },
+  ];
+  const nameRow = { field: 'name', operator: 'iContains', value: 'a' };
+  const amountRow = { field: 'amount', operator: 'equals', value: '1' };
+  const colorRow = { field: 'cf:color', operator: 'iContains', value: 'red' };
+
+  async function openFieldPicker(user, rowIndex) {
+    await user.click(within(screen.getByTestId(`advanced-filter-row-${rowIndex}`)).getByTestId('advanced-filter-field'));
+  }
+
+  async function openConnector(user) {
+    await user.click(within(screen.getByTestId('advanced-filter-row-1')).getAllByRole('combobox')[0]);
+  }
+
+  it('keeps andOnly columns out of the field picker of an OR draft', async () => {
+    const user = userEvent.setup();
+    render(<AdvancedFilterBuilder columns={AND_ONLY_COLUMNS} value={{ rowOperator: 'or', conditions: [nameRow, amountRow] }} />);
+    await openFieldPicker(user, 0);
+    expect(await screen.findByRole('option', { name: 'Amount' })).toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: 'Color' })).not.toBeInTheDocument();
+  });
+
+  it('still offers its own andOnly column on the row that holds it in an OR draft', async () => {
+    const user = userEvent.setup();
+    render(<AdvancedFilterBuilder columns={AND_ONLY_COLUMNS} value={{ rowOperator: 'or', conditions: [nameRow, colorRow] }} />);
+    await openFieldPicker(user, 1);
+    expect(await screen.findByRole('option', { name: 'Color' })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: 'Name' })).toBeInTheDocument();
+  });
+
+  it('offers andOnly columns in an AND draft', async () => {
+    const user = userEvent.setup();
+    render(<AdvancedFilterBuilder columns={AND_ONLY_COLUMNS} value={{ rowOperator: 'and', conditions: [nameRow, amountRow] }} />);
+    await openFieldPicker(user, 0);
+    expect(await screen.findByRole('option', { name: 'Color' })).toBeInTheDocument();
+  });
+
+  it('disables OR, with the tooltip wrapper and the visible hint, while a row holds an andOnly column', async () => {
+    const user = userEvent.setup();
+    render(<AdvancedFilterBuilder columns={AND_ONLY_COLUMNS} value={{ rowOperator: 'and', conditions: [nameRow, colorRow] }} />);
+    await openConnector(user);
+    const orOption = await screen.findByRole('option', { name: 'advancedFilterOr' });
+    expect(orOption).toHaveAttribute('aria-disabled', 'true');
+    expect(orOption.parentElement).toHaveAttribute('title', 'advancedFilterAndOnlyHint');
+    expect(screen.getByTestId('advanced-filter-or-disabled-hint')).toHaveTextContent('advancedFilterAndOnlyHint');
+    expect(screen.getByRole('option', { name: 'advancedFilterAnd' })).not.toHaveAttribute('aria-disabled', 'true');
+  });
+
+  it('keeps OR enabled, with no title and no hint, while no row holds an andOnly column', async () => {
+    const user = userEvent.setup();
+    render(<AdvancedFilterBuilder columns={AND_ONLY_COLUMNS} value={{ rowOperator: 'and', conditions: [nameRow, amountRow] }} />);
+    await openConnector(user);
+    const orOption = await screen.findByRole('option', { name: 'advancedFilterOr' });
+    expect(orOption).not.toHaveAttribute('aria-disabled', 'true');
+    expect(orOption.parentElement).not.toHaveAttribute('title');
+    expect(screen.queryByTestId('advanced-filter-or-disabled-hint')).not.toBeInTheDocument();
+  });
+
+  it('shows the and-only hint line only when the draft is OR and andOnly columns exist', () => {
+    const { unmount } = render(
+      <AdvancedFilterBuilder columns={AND_ONLY_COLUMNS} value={{ rowOperator: 'or', conditions: [nameRow, amountRow] }} />,
+    );
+    expect(screen.getByTestId('advanced-filter-and-only-hint')).toHaveTextContent('advancedFilterAndOnlyHint');
+    unmount();
+
+    render(<AdvancedFilterBuilder columns={AND_ONLY_COLUMNS} value={{ rowOperator: 'and', conditions: [nameRow, amountRow] }} />);
+    expect(screen.queryByTestId('advanced-filter-and-only-hint')).not.toBeInTheDocument();
+  });
+
+  it('changes nothing without the flag: every column in the OR picker, OR enabled, no hint', async () => {
+    const user = userEvent.setup();
+    const plain = AND_ONLY_COLUMNS.map(({ andOnly, ...col }) => col);
+    render(<AdvancedFilterBuilder columns={plain} value={{ rowOperator: 'or', conditions: [nameRow, colorRow] }} />);
+    expect(screen.queryByTestId('advanced-filter-and-only-hint')).not.toBeInTheDocument();
+    await openFieldPicker(user, 0);
+    expect(await screen.findByRole('option', { name: 'Color' })).toBeInTheDocument();
+    await user.keyboard('{Escape}');
+    await openConnector(user);
+    expect(await screen.findByRole('option', { name: 'advancedFilterOr' })).not.toHaveAttribute('aria-disabled', 'true');
+    expect(screen.queryByTestId('advanced-filter-or-disabled-hint')).not.toBeInTheDocument();
   });
 });
