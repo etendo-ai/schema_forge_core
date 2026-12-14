@@ -100,6 +100,19 @@ function applyPreconditionsColumn(row, preconditionsJson, previousRow) {
   }
 }
 
+function applyOcrMemoryColumn(row, config, columns, previousRow) {
+  if (!config) {
+    if (hasColumn(previousRow, 'OCR_MEMORY_COLUMN_ID')) row.OCR_MEMORY_COLUMN_ID = null;
+    return;
+  }
+  const name = config.sourceTextColumn.toLowerCase();
+  const candidates = columns.filter(column => column.columnname.toLowerCase() === name);
+  if (candidates.length !== 1) {
+    throw new Error(`Invalid OCR memory column "${config.sourceTextColumn}" for entity "${row.NAME}": expected one AD column on the entity table`);
+  }
+  row.OCR_MEMORY_COLUMN_ID = candidates[0].ad_column_id;
+}
+
 /**
  * Local copy of extractFieldsFromContract() from push-to-neo.js. Same
  * rationale as mapVisibility — avoid circular import.
@@ -309,6 +322,9 @@ export function computeWindowDelta(args) {
     const preconditions = entityPreconditionsByName[entityName] ?? null;
     const preconditionsJson = preconditions ? JSON.stringify(preconditions) : null;
     applyPreconditionsColumn(entityRow, preconditionsJson, prevEntityRow);
+    const columns = colsByTable.get(tab.ad_table_id) ?? [];
+    const ocrMemory = contract.backendContract?.entities?.[entityName]?.ocrMemory;
+    applyOcrMemoryColumn(entityRow, ocrMemory, columns, prevEntityRow);
     entityUpserts.push(entityRow);
 
     // Fields for this tab's table -----------------------------------------
@@ -474,7 +490,8 @@ function resolveEntityOverrides(tab, contract) {
   const entities = contract?.backendContract?.entities;
   if (!entities) return { contractName: null, javaQualifier: undefined };
   for (const [name, data] of Object.entries(entities)) {
-    if (data.tabName === tab.name || data.tabId === tab.ad_tab_id) {
+    const matchesTab = data.tabId ? data.tabId === tab.ad_tab_id : data.tabName === tab.name;
+    if (matchesTab) {
       return {
         contractName: name,
         javaQualifier: data.javaQualifier ?? undefined,

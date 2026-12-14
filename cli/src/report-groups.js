@@ -19,7 +19,9 @@
  *
  * Output: `{ groupBy, thenBy, compare, rows, totals, kpis }`. `rows` is the flat tree in display order
  * (`node_id`, `parentId`, `indent`, `type: 'group' | 'item'`); an item is a leaf (one warehouse x product).
- * Group rows carry the sums and `childCount`; unit cost is only on items (it is not additive).
+ * Group rows carry the sums and `childCount`; unit cost is only on items (it is not additive). Every node carries its `uom`:
+ * an item its own unit, a group (and `totals`) the unit all its items share, or `null` when they mix several, in which case its
+ * `qty` is not a quantity anyone can read (kg + units) and the views show "—" for it, keeping the summed `value`.
  */
 import { cleanAmount, parseExpandedNodeIds } from './report-grouping.js';
 import { buildContractLabels } from './report-i18n.js';
@@ -78,6 +80,17 @@ function figures({ qty, value, qtyRef, valueRef }, compare) {
     // and there is exactly none now. A negative stock now is not "agotado" either: it shows as the ordinary change.
     soldOut: compare && (qtyRef ?? 0) > EPSILON && Math.abs(qty) <= EPSILON,
   };
+}
+
+/**
+ * The unit of measure a set of leaves shares: that unit, or `null` when they mix several (a missing unit counts as one of its
+ * own: ''). Quantities of different units cannot be added up, so a node whose `uom` is `null` has a `qty` that means nothing
+ * on its own: the screen and the exports show "—" instead of it (the value in money still sums). No leaves: ''.
+ */
+function commonUom(leaves) {
+  const units = new Set(leaves.map((l) => l.row.uom ?? ''));
+  if (units.size === 0) return '';
+  return units.size === 1 ? [...units][0] : null;
 }
 
 /** No stock is worth nothing, cost or not: only a quantity with no cost leaves its value unknown (null). */
@@ -159,7 +172,7 @@ function groupNode({ chain, id, name, code, level, dimension, leaves, compare })
   return {
     node: {
       node_id: chain, parentId: null, type: 'group', level, groupType: dimension,
-      id, name, product_value: code ?? '', childCount: 0, itemCount: leaves.length, ...f,
+      id, name, product_value: code ?? '', childCount: 0, itemCount: leaves.length, uom: commonUom(leaves), ...f,
     },
     figures: f,
   };
@@ -199,12 +212,15 @@ function productKpis(leaves, compare) {
   }
   const products = [...byProduct.values()];
   const withStock = products.filter((p) => Math.abs(cleanAmount(p.qty)) > EPSILON).length;
+  // The same counts at the compared date (null without a comparison): the rows carry every product that had stock then, and the
+  // universe is the same `productCount` ("de N") for both dates, so "sin stock" then is that universe minus "con stock" then.
+  const withStockRef = compare ? products.filter((p) => Math.abs(cleanAmount(p.qtyRef)) > EPSILON).length : null;
   return {
     productCount: products.length,
     productsWithStock: withStock,
     productsWithoutStock: products.length - withStock,
-    // The same count at the compared date (null without a comparison): the rows carry every product that had stock then.
-    productsWithStockRef: compare ? products.filter((p) => Math.abs(cleanAmount(p.qtyRef)) > EPSILON).length : null,
+    productsWithStockRef: withStockRef,
+    productsWithoutStockRef: compare ? products.length - withStockRef : null,
     soldOutCount: compare ? products.filter((p) => cleanAmount(p.qtyRef) > EPSILON && Math.abs(cleanAmount(p.qty)) <= EPSILON).length : null,
   };
 }
@@ -310,7 +326,7 @@ export function buildGroupedTree(rows, opts = {}) {
     thenBy: levels[1] ?? NO_GROUP,
     compare,
     rows: out,
-    totals: { ...total, itemCount: leaves.length },
+    totals: { ...total, itemCount: leaves.length, uom: commonUom(leaves) },
     kpis: {
       stockValue: total.value, units: total.qty, stockValueRef: total.value_ref, unitsRef: total.qty_ref,
       ...productKpis(allLeaves, compare),

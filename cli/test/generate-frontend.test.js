@@ -234,6 +234,30 @@ describe('generateTableComponent', () => {
     assert.doesNotMatch(code, /#[0-9a-f]{3,8}|bg-gray-200/i);
   });
 
+  it('exposes the module-level columns as Component.listColumns inside the generated block (ETP-6654)', () => {
+    const code = generateTableComponent('order', masterDetailContract);
+    assert.ok(code.includes('OrderTable.listColumns = columns;'));
+    // Same array the table renders and reports: assigned after the component, before export,
+    // and inside the component generated block so a regeneration owns it.
+    const block = code.slice(
+      code.indexOf('sf-generated-start component:OrderTable'),
+      code.indexOf('sf-generated-end component:OrderTable'),
+    );
+    assert.ok(block.includes('OrderTable.listColumns = columns;'));
+    assert.ok(block.indexOf('OrderTable.listColumns') < block.indexOf('export default OrderTable'));
+  });
+
+  it('emits listColumns for a multiField column table too (ETP-6654)', () => {
+    const contract = structuredClone(singleEntityContract);
+    contract.frontendContract.entities.item.fields.push({
+      name: 'name', column: 'Name', type: 'string', tsType: 'string', visibility: 'editable',
+      grid: true, form: true, multiField: { parts: [{ field: 'name' }] },
+    });
+    const code = generateTableComponent('item', contract);
+    assert.ok(code.includes("type: 'multiField'"));
+    assert.ok(code.includes('ItemTable.listColumns = columns;'));
+  });
+
   it('imports DataTable from contract-ui', () => {
     const code = generateTableComponent('order', masterDetailContract);
     assert.ok(code.includes("import { DataTable, InlineLinesPanel } from '@/components/contract-ui'"));
@@ -935,6 +959,29 @@ describe('generatePageComponent', () => {
     const code = generatePageComponent('contact', null, sidebarContract);
     assert.ok(code.includes('sidebarContent='), 'should render the sidebar slot');
     assert.ok(code.includes('token={props.token}'), 'sidebar custom component should receive token for legacy compatibility');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// recordToolbarOverflow — opt-in responsive record toolbar (ETP-5612)
+// ---------------------------------------------------------------------------
+
+describe('generatePageComponent — window.recordToolbarOverflow', () => {
+  function withWindow(overrides) {
+    const clone = JSON.parse(JSON.stringify(masterDetailContract));
+    clone.frontendContract.window = { ...clone.frontendContract.window, ...overrides };
+    return clone;
+  }
+
+  it('does NOT emit the prop when the flag is absent', () => {
+    const code = generatePageComponent('order', 'orderLine', masterDetailContract);
+    assert.ok(!code.includes('recordToolbarOverflow'), 'unset flag must not emit the prop');
+  });
+
+  it('emits the recordToolbarOverflow prop on DetailView when the flag is true', () => {
+    const code = generatePageComponent('order', 'orderLine', withWindow({ recordToolbarOverflow: true }));
+    const detailView = code.slice(code.indexOf('<DetailView'), code.indexOf('/>', code.indexOf('<DetailView')));
+    assert.match(detailView, /\n\s+recordToolbarOverflow\n/);
   });
 });
 

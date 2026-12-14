@@ -378,6 +378,33 @@ export function createReportHelpers({ numberFormat } = {}) {
 }
 
 /**
+ * Fiscal QR modes and the header key holding the URL each one encodes verbatim.
+ *
+ * - `verifactu` (ETP-4912): the AEAT validation URL, `C_Invoice.EM_Etvfac_Qr_Url`.
+ * - `ticketbai` (ETP-6598): the TicketBAI QR URL of the Diputacion Foral,
+ *   `C_Invoice.EM_Tbai_Url` (set by com.smf.ticketbai `SynchronizeUtils`).
+ *
+ * Both are stored by the classic module that owns the fiscal system, both are encoded
+ * as-is (never rebuilt here), and both print at the same QR geometry: TicketBAI asks
+ * for an ISO/IEC 18004 symbol at error-correction level M between 30x30 and 40x40mm,
+ * which the VERI*FACTU 40mm / level M encoding satisfies.
+ */
+const FISCAL_QR_URL_KEYS = Object.freeze({
+  verifactu: 'verifactu_qr_url',
+  ticketbai: 'ticketbai_qr_url',
+});
+
+/**
+ * @param {object} [header] Document header row.
+ * @returns {string|null} The header key holding the fiscal QR URL, or null when the
+ *          header is not in a fiscal QR mode.
+ */
+function fiscalQrUrlKey(header) {
+  if (!header || typeof header.qr_mode !== 'string') return null;
+  return Object.hasOwn(FISCAL_QR_URL_KEYS, header.qr_mode) ? FISCAL_QR_URL_KEYS[header.qr_mode] : null;
+}
+
+/**
  * Build the text encoded in a document report's QR code.
  *
  * Exact port of the text-building logic of the historical per-report `qrCode`
@@ -393,7 +420,8 @@ export function createReportHelpers({ numberFormat } = {}) {
  * EndpointResolver owns that choice. When the column is still empty (the invoice has
  * no Registro de Facturacion yet) we return '' so that NO QR is rendered at all,
  * rather than falling back to the internal string: a non-AEAT QR must never appear
- * on a Verifactu invoice (ETP-4912).
+ * on a Verifactu invoice (ETP-4912). TicketBAI invoices (`qr_mode === 'ticketbai'`)
+ * follow the same rule with `header.ticketbai_qr_url` (ETP-6598).
  *
  * @param {object} [header] Document header row.
  * @returns {string} The AEAT URL for Verifactu invoices ('' when not issued yet);
@@ -402,8 +430,10 @@ export function createReportHelpers({ numberFormat } = {}) {
  */
 export function buildDocumentQrText(header) {
   if (!header || typeof header !== 'object') return 'no data';
-  if (header.qr_mode === 'verifactu') {
-    return typeof header.verifactu_qr_url === 'string' ? header.verifactu_qr_url.trim() : '';
+  const fiscalUrlKey = fiscalQrUrlKey(header);
+  if (fiscalUrlKey) {
+    const url = header[fiscalUrlKey];
+    return typeof url === 'string' ? url.trim() : '';
   }
   const docDate = header.dateinvoiced || header.dateordered || header.movementdate || header.paymentdate;
   const docAmount = header.grandtotal || header.amount;
@@ -427,8 +457,8 @@ export function buildDocumentQrText(header) {
 const VERIFACTU_QR_PX = 400;
 
 /**
- * QR encoding options for a document header. Verifactu invoices follow the AEAT
- * spec; everything else keeps the historical `{ width: 120, margin: 1 }` untouched
+ * QR encoding options for a document header. Fiscal QRs (Verifactu, TicketBAI) follow
+ * the AEAT spec, which also meets TicketBAI's; everything else keeps the historical `{ width: 120, margin: 1 }` untouched
  * (its output is asserted byte for byte by the other seven print-* reports' tests).
  *
  * Returns a FRESH object on every call, never a shared constant: `QRCode.toDataURL`
@@ -439,7 +469,7 @@ const VERIFACTU_QR_PX = 400;
  * @returns {object} Options for `QRCode.toDataURL`.
  */
 function buildQrEncodeOptions(header) {
-  if (header && header.qr_mode === 'verifactu') {
+  if (fiscalQrUrlKey(header)) {
     return { width: VERIFACTU_QR_PX, margin: 1, errorCorrectionLevel: 'M' };
   }
   return { width: 120, margin: 1 };

@@ -1,3 +1,4 @@
+// @covers packages/app-shell-core/src/components/ui/status-tag.jsx
 import { render, screen } from '@testing-library/react';
 import { StatusTag } from '../status-tag';
 
@@ -63,5 +64,13 @@ describe('StatusTag', () => {
     render(<StatusTag status="CO" label="cls" className="my-cls" />);
     const el = screen.getByText('cls');
     expect(el.className).toContain('my-cls');
+  });
+
+  it('forwards extra props to the span and merges style after the token styles', () => {
+    render(<StatusTag status="CO" label="x" data-testid="t" aria-label="al" title="ti" style={{ color: 'rgb(1, 2, 3)' }} />);
+    const el = screen.getByTestId('t');
+    expect(el).toHaveAttribute('aria-label', 'al');
+    expect(el).toHaveAttribute('title', 'ti');
+    expect(el).toHaveStyle({ color: 'rgb(1, 2, 3)', whiteSpace: 'nowrap' });
   });
 });

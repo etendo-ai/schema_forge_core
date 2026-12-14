@@ -952,6 +952,14 @@ function normalizeNamedFilters(raw) {
 }
 
 function applyEntityDecisions(entity, entityDecision) {
+  if (Object.hasOwn(entityDecision, 'ocrMemory')) {
+    const config = entityDecision.ocrMemory;
+    if (!config || typeof config.sourceTextColumn !== 'string'
+        || !/^[A-Za-z_]\w*$/.test(config.sourceTextColumn.trim())) {
+      throw new Error(`Invalid ocrMemory.sourceTextColumn for entity "${entity.name}": expected an AD column name`);
+    }
+    entity.ocrMemory = { sourceTextColumn: config.sourceTextColumn.trim() };
+  }
   if (entityDecision.javaQualifier) {
     entity.javaQualifier = entityDecision.javaQualifier;
   }
@@ -1178,15 +1186,19 @@ const WINDOW_BOOLEAN_TRUE_PROPS = [
   'hideDelete',
   'hideDeleteButton',
   'readOnly',
+  // ETP-5612 — opt-in responsive record toolbar (overflow into the kebab, +N badge pill).
+  'recordToolbarOverflow',
 ];
 
 // `attachments` is defined-only (not truthy) so an explicit `false` from
 // decisions.json reaches the contract and disables the AttachmentsTab in the
 // generator. Accepted shapes: boolean | { enabled?: boolean, ...options }.
+// `customFields` (ETP-6590) follows the same shape; it is OFF by default, so it is
+// defined-only too: `false` / `{ enabled: false }` must reach the contract verbatim.
 // `showDetailFooterTotals` is defined-only for the same reason: its only useful
 // value is an explicit `false` (DetailView computes the default when absent),
 // which a truthy/boolean-true copy would drop before the generator sees it.
-const WINDOW_DEFINED_PROPS = ['contentBg', 'breadcrumb', 'attachments', 'showDetailFooterTotals', 'sidebarClassName', 'tabsBarPaddingX', 'primaryTabsVariant', 'toolbarPaddingX', 'toolbarButtonSize', 'listbarPaddingX', 'tablePaddingX', 'customLinesComponent', 'customLinesLabel', 'formCardPadding', 'formScrollPaddingX', 'maxDetailLines', 'agentPrompt', 'import'];
+const WINDOW_DEFINED_PROPS = ['contentBg', 'breadcrumb', 'attachments', 'customFields', 'showDetailFooterTotals', 'sidebarClassName', 'tabsBarPaddingX', 'primaryTabsVariant', 'toolbarPaddingX', 'toolbarButtonSize', 'listbarPaddingX', 'tablePaddingX', 'customLinesComponent', 'customLinesLabel', 'formCardPadding', 'formScrollPaddingX', 'maxDetailLines', 'agentPrompt', 'import'];
 const WINDOW_NOT_NULL_PROPS = ['detailTabIndex', 'detailTabOrder', 'salesTheme'];
 
 // Canonical key order for the contract window object. Stabilizes contract.json
@@ -1207,8 +1219,8 @@ export const WINDOW_KEY_ORDER = [
   'disableProcessedLock', 'titleField',
   'listViewOptions', 'listBaseFilter', 'quickFilters', 'subsetFilters',
   'searchSuggestions',
-  'dateFilterKey', 'statusEnumLabels', 'statusFieldLabel', 'lockedAlert', 'noHeaderBorder', 'toolbarBorderBottom', 'compactSidebarPadding', 'whiteFormBackground', 'hideFormCard', 'sidebarAboveTabsOnly', 'tabsSeparator', 'sidebarClassName', 'formCardPadding', 'formScrollPaddingX', 'tabsBarPaddingX', 'primaryTabsVariant', 'toolbarPaddingX', 'toolbarButtonSize', 'listbarPaddingX', 'tablePaddingX', 'lineEntityConfig',
-  'extraTabs', 'attachments', 'customPanelTabs', 'rowQuickActions',
+  'dateFilterKey', 'statusEnumLabels', 'statusFieldLabel', 'lockedAlert', 'noHeaderBorder', 'toolbarBorderBottom', 'compactSidebarPadding', 'whiteFormBackground', 'hideFormCard', 'sidebarAboveTabsOnly', 'tabsSeparator', 'sidebarClassName', 'formCardPadding', 'formScrollPaddingX', 'tabsBarPaddingX', 'primaryTabsVariant', 'toolbarPaddingX', 'toolbarButtonSize', 'recordToolbarOverflow', 'listbarPaddingX', 'tablePaddingX', 'lineEntityConfig',
+  'extraTabs', 'attachments', 'customFields', 'customPanelTabs', 'rowQuickActions',
   'sendDocument',
   'layoutType', 'linesLayout', 'balanceFooter', 'showDetailFooterTotals', 'selectorPriceCurrency',
   'vectorSearch',

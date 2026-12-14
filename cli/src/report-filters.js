@@ -78,9 +78,12 @@ function isoDateText(value, paramDef, contract, locale) {
  * @param {Record<string, unknown>} params - the render request's raw params
  * @param {object} contract - the report contract (for parameter labels/options)
  * @param {string} [locale] - defaults to en_US, same as every other shared helper
+ * @param {{ dynamicLabels?: boolean }} [opts] - `dynamicLabels` (ETP-6618): the export of an interactive view that asks
+ *   for it (render body `dynamicLabels: true`) names each filter as its panel does, the parameter's `dynamicLabel` when it
+ *   declares one; any other export (the classic viewer) keeps `summaryLabel` / `label`, exactly as before
  * @returns {Array<{label: string, value: string}>}
  */
-export function filterAndTransformParams(params, contract, locale = 'en_US') {
+export function filterAndTransformParams(params, contract, locale = 'en_US', { dynamicLabels = false } = {}) {
   return Object.entries(params)
     .filter(([k, v]) => {
       if (!v || v === '' || k.startsWith('_display_')) return false;
@@ -132,6 +135,7 @@ export function filterAndTransformParams(params, contract, locale = 'en_US') {
     .map(([k, v]) => {
       const paramDef = contract.parameters?.find((p) => p.name === k);
       const displayValue = isoDateText(joinPipeSeparated(resolveDisplayValue({ k, v, paramDef, params, contract, locale })), paramDef, contract, locale);
-      return { label: pickLabel(paramDef?.summaryLabel ?? paramDef?.label, locale, k), value: displayValue };
+      const shownLabel = (dynamicLabels ? paramDef?.dynamicLabel : undefined) ?? paramDef?.summaryLabel ?? paramDef?.label;
+      return { label: pickLabel(shownLabel, locale, k), value: displayValue };
     });
 }

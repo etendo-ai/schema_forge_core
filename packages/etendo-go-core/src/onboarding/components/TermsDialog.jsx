@@ -1,5 +1,5 @@
 import React from 'react';
-import { CircleNotchIcon } from '@phosphor-icons/react';
+import { ArrowSquareOutIcon, CircleNotchIcon } from '@phosphor-icons/react';
 import {
   Dialog,
   DialogContent,
@@ -10,6 +10,9 @@ import {
 import { Button } from '@etendo-ai/app-shell-core/components/ui/button';
 import { TermsContent } from './TermsContent.jsx';
 import { useTermsDocument } from './useTermsDocument.js';
+
+/** ETP-6648 — the published terms on the website, linked from the dialog's footer. */
+export const TERMS_WEB_URL = 'https://etendo.ai/terminos-y-condiciones/';
 
 /**
  * ETP-6081 — the terms and conditions in force, over the register screen so nothing typed in the
@@ -23,13 +26,11 @@ import { useTermsDocument } from './useTermsDocument.js';
 /**
  * The terms and conditions of the register screen.
  *
- * ETP-6081 — also holds the consent to promotional mail. It is a separate choice from accepting the
- * terms (it can be unticked without blocking the sign-up), shown only when the caller passes
- * `onMarketingConsentChange`, and owned by the caller so closing the dialog keeps the choice.
+ * ETP-6648 — the footer links the published terms on the website. The consent to promotional
+ * mail it used to hold (ETP-6081) is now on the register form itself.
  */
 export function TermsDialog({
-  open, onOpenChange, terms, loading, error, onRetry, ui,
-  marketingConsent = false, onMarketingConsentChange, loadDocument,
+  open, onOpenChange, terms, loading, error, onRetry, ui, loadDocument,
 }) {
   const termsDocument = useTermsDocument(open, terms, loadDocument);
   const isLoading = loading || (!error && termsDocument.loading);
@@ -68,22 +69,16 @@ export function TermsDialog({
           )}
           {!isLoading && !loadError && terms && <TermsContent content={content} data-testid="TermsContent__962863" />}
         </div>
-        {onMarketingConsentChange && (
-          <label
-            htmlFor="terms-marketing-consent"
-            className="flex cursor-pointer items-start gap-2 border-t border-slate-200 pt-4 text-sm leading-5 text-slate-700"
-            data-testid="terms-marketing-consent-label">
-            <input
-              id="terms-marketing-consent"
-              type="checkbox"
-              checked={marketingConsent}
-              onChange={e => onMarketingConsentChange(e.target.checked)}
-              className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer accent-[#121217]"
-              data-testid="terms-marketing-consent" />
-            <span>{ui('onboardingMarketingConsent')}</span>
-          </label>
-        )}
-        <div className="flex justify-end">
+        <div className="flex items-center justify-between gap-4 border-t border-slate-200 pt-4">
+          <a
+            href={TERMS_WEB_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 text-sm font-medium text-slate-900 underline underline-offset-2 hover:text-slate-700"
+            data-testid="terms-dialog-web-link">
+            {ui('onboardingTermsViewOnWeb')}
+            <ArrowSquareOutIcon className="h-4 w-4" aria-hidden="true" data-testid="ExternalLink__terms" />
+          </a>
           <Button
             type="button"
             onClick={() => onOpenChange(false)}

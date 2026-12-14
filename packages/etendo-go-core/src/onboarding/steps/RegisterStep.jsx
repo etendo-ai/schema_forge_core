@@ -29,7 +29,7 @@ import {
 import { BUSINESS_SECTORS, isBusinessSector } from '../businessSectors.js';
 import { toDisplayNamesLocale } from '../countries.js';
 
-export const MARKETING_CONSENT_DEFAULT = true;
+export const MARKETING_CONSENT_DEFAULT = false;
 
 /** ETP-6363 — the privacy policy the sign-up notice links to: the website's legal page. */
 export const PRIVACY_POLICY_URL = 'https://etendo.ai/aviso-legal/#privacidad';
@@ -82,8 +82,10 @@ export function RegisterStep({ config, stepData, onNext, onBack, goToStep, setTo
   const [terms, setTerms] = useState({ data: null, loading: false, error: null });
   const [termsOpen, setTermsOpen] = useState(false);
   const termsVersion = terms.data?.version || null;
-  // ETP-6081 — consent to promotional mail, ticked by default and untickable inside the terms
-  // dialog. Sent only when asked (not to an invitee, for the same reason as the phone).
+  // ETP-6081 — consent to promotional mail, unticked by default (ETP-6648, legal: consent must be
+  // an explicit opt-in). ETP-6648 also moved its checkbox from
+  // the terms dialog to the form, below the submit button. Sent only when asked (not to an
+  // invitee, for the same reason as the phone).
   const [marketingConsent, setMarketingConsent] = useState(MARKETING_CONSENT_DEFAULT);
   // ETP-6363 — the texts HubSpot records as the proof of the consent, exactly as on screen: the
   // notice below the form and, when it is asked, the label of the promotional-mail checkbox.
@@ -543,6 +545,24 @@ export function RegisterStep({ config, stepData, onNext, onBack, goToStep, setTo
             : ui('onboardingCreateAccountAction')}
         </Button>
       </form>
+      {/* ETP-6648 — outside the form, like the notice below: the SSO button creates the account
+          too and sends the same consent. */}
+      {askMarketingConsent && (
+        <label
+          htmlFor="register-marketing-consent"
+          className="mt-5 flex cursor-pointer items-start gap-2 text-sm leading-5 text-slate-600"
+          data-testid="register-marketing-consent-label">
+          <input
+            id="register-marketing-consent"
+            type="checkbox"
+            checked={marketingConsent}
+            onChange={e => setMarketingConsent(e.target.checked)}
+            disabled={registerLoading}
+            className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer accent-[#121217]"
+            data-testid="register-marketing-consent" />
+          <span>{ui('onboardingMarketingConsent')}</span>
+        </label>
+      )}
       {/* ETP-6081 — below both paths on purpose: the SSO button creates the account without
           submitting the form, so the acceptance has to cover it too. */}
       <p className="mt-5 text-center text-sm text-slate-500" data-testid="register-terms-notice">
@@ -578,8 +598,6 @@ export function RegisterStep({ config, stepData, onNext, onBack, goToStep, setTo
         onRetry={loadTerms}
         loadDocument={loadTermsDocument}
         ui={ui}
-        marketingConsent={marketingConsent}
-        onMarketingConsentChange={askMarketingConsent ? setMarketingConsent : undefined}
         data-testid="TermsDialog__79cf84" />
     </AuthShell>
   );

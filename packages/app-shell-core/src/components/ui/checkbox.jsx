@@ -2,7 +2,7 @@ import { useRef, useEffect, forwardRef } from 'react';
 import { cn } from '../../lib/utils.js';
 
 const Checkbox = forwardRef(function Checkbox(
-  { checked, indeterminate, disabled, onChange, onClick, className, ...props },
+  { checked, indeterminate, disabled, onChange, onClick, className, children, ...props },
   _ref
 ) {
   const inputRef = useRef(null);
@@ -29,7 +29,9 @@ const Checkbox = forwardRef(function Checkbox(
     // input — a double toggle that cancels itself out. Fixes ETP-5067.
     <label
       className={cn(
-        'group relative flex items-center justify-center outline-none cursor-pointer focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2',
+        'group relative flex items-center outline-none cursor-pointer focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2',
+        // children = visible text: clickable and names the input, no sibling + aria-label needed.
+        children != null ? 'gap-2 justify-start' : 'justify-center',
         disabled && 'cursor-not-allowed',
         className
       )}
@@ -52,8 +54,12 @@ const Checkbox = forwardRef(function Checkbox(
           'group-hover:bg-muted group-hover:border-icon-secondary',
         ],
         !isActive && disabled && 'bg-muted text-text-disabled',
+        // The check/dash glyphs paint with currentColor, so the text colour set
+        // here is what makes the mark visible: white on primary when enabled,
+        // the muted disabled foreground on the grey box when disabled (a
+        // hard-coded white mark vanished on bg-muted — ETP-6284).
         isActive && !disabled && [
-          'bg-primary border-primary',
+          'bg-primary border-primary text-primary-foreground',
         ],
         isActive && disabled && 'bg-muted text-text-disabled',
       )}>
@@ -61,7 +67,7 @@ const Checkbox = forwardRef(function Checkbox(
           <svg width="8" height="6" viewBox="-0.5 -0.5 8 6" fill="none">
             <path
               d="M0.5 2.5 L2.5 4.5 L6.5 0.5"
-              stroke="white"
+              stroke="currentColor"
               strokeWidth="1.5"
               strokeLinecap="round"
               strokeLinejoin="round"
@@ -69,9 +75,10 @@ const Checkbox = forwardRef(function Checkbox(
           </svg>
         )}
         {indeterminate && (
-          <div className="w-2 h-[2px] bg-white rounded-sm" />
+          <div className="w-2 h-[2px] bg-current rounded-sm" />
         )}
       </div>
+      {children}
     </label>
   );
 });

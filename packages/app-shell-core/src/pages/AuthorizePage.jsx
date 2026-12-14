@@ -11,6 +11,7 @@ import { ShieldIcon, CheckCircleIcon, XCircleIcon, CircleNotchIcon, PlugIcon, Do
 import { useUI } from '../i18n/index.js';
 import { buildMcpClients, deriveServerName, mcpUrlFor } from '../lib/mcpClients.js';
 import { parseSafeUrl } from '../lib/safeUrl.js';
+import { classifyRedirect } from '../lib/oauthRedirectTrust.js';
 import { useObservability } from '../observability/index.js';
 
 const SUCCESS_DISPLAY_MS = 1000;
@@ -41,6 +42,13 @@ for (const [name, info] of Object.entries({ ...SCOPE_LABELS })) {
   SCOPE_LABELS[name.replace(/^etendo:/, 'neo:')] = info;
 }
 
+// ETP-6583 — what the consent screen says about the host an authorization returns to.
+const REDIRECT_TRUST = {
+  verified: { labelKey: 'oauthRedirectVerified', variant: 'secondary' },
+  local: { labelKey: 'oauthRedirectLocal', variant: 'outline', warningKey: 'oauthRedirectLocalWarning' },
+  unverified: { labelKey: 'oauthRedirectUnverified', variant: 'outline', warningKey: 'oauthRedirectUnverifiedWarning' },
+};
+
 export default function AuthorizePage() {
   const { username, csrfToken, refreshToken } = useAuth();
   const [searchParams] = useSearchParams();
@@ -61,6 +69,8 @@ export default function AuthorizePage() {
   // app deep-link schemes may be navigated to; javascript:/data: etc. are rejected.
   const safeRedirectUri = parseSafeUrl(redirectUri, REDIRECT_POLICY);
   const isOAuthFlow = !!(clientId && redirectUri && codeChallenge && responseType === 'code');
+  const redirectTrust = classifyRedirect(redirectUri);
+  const trustInfo = REDIRECT_TRUST[redirectTrust.kind];
 
   async function handleAuthorize() {
     setStatus('authorizing');
@@ -168,6 +178,27 @@ export default function AuthorizePage() {
               <div className="text-xs font-medium text-muted-foreground">{ui('oauthApplication')}</div>
               <div className="mt-0.5 font-mono text-sm">{clientId}</div>
             </div>
+
+            {trustInfo && (
+              <div
+                className="w-full rounded-lg border bg-muted/30 p-3"
+                data-testid="oauth-redirect-trust"
+                data-trust={redirectTrust.kind}
+              >
+                <div className="text-xs font-medium text-muted-foreground">{ui('oauthReturnsTo')}</div>
+                <div className="mt-0.5 flex flex-wrap items-center gap-2">
+                  <span className="font-mono text-sm">{redirectTrust.host}</span>
+                  <Badge variant={trustInfo.variant} className="text-xs" data-testid="oauth-redirect-trust-badge">
+                    {ui(trustInfo.labelKey)}
+                  </Badge>
+                </div>
+                {trustInfo.warningKey && (
+                  <p className="mt-2 rounded-md border border-amber-500/30 bg-amber-50 p-2 text-xs text-amber-800 dark:bg-amber-950/30 dark:text-amber-300">
+                    {ui(trustInfo.warningKey, { host: redirectTrust.host })}
+                  </p>
+                )}
+              </div>
+            )}
 
             <div className="w-full rounded-lg border bg-muted/30 p-3">
               <div className="text-xs font-medium text-muted-foreground">{ui('oauthSignedInAs')}</div>

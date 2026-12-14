@@ -29,9 +29,13 @@ Errors are `{ error, code }`:
 | 400 | `QUERY_NOT_SUPPORTED`, `INVALID_LIMIT`, `SPLIT_NOT_SUPPORTED` | bad request for this report |
 | 400 | `INVALID_PERIODS`, `PERIOD_RANGE_TOO_LONG` | a bad `periods` value (ETP-6239); `/render` answers the same `{ error, code }` |
 | 400 | `INVALID_DATE`, `FUTURE_DATE` | a declared `type: 'date'` parameter is not a real `yyyy-MM-dd` day, or a `noFuture: true` one is after tomorrow (ETP-6417); `/render` answers the same `{ error, code }` |
+| 400, 403, 404, 409, 422 … | NEO's own `code`/`error` (e.g. `organization_not_resolved`), else `REPORT_DATA_REJECTED` | `/render` of a `source: 'neo'` report: NEO refused the data request; its status and JSON body (`error`, `detail`, `hint`) are passed through (ETP-6661) |
+| 502 | `REPORT_DATA_UPSTREAM_FAILED` | `/render` of a `source: 'neo'` report: NEO answered 5xx, or 401 (the server's own credential to NEO, not the user's session) |
 | 504 | `REPORT_TIMEOUT` | the query ran past the statement timeout (ETP-6146); the UI shows a translated message |
 | 499 | `REPORT_CANCELLED` | the client disconnected; the SQL was cancelled (nobody reads this answer) |
 | 500 | `QUERY_FAILED` | logged server-side; the SQL and the DB message never reach the client |
+
+The dev plugin's render does not map NEO errors this way yet (it still answers 500); see follow-up: Dev report plugin parity for NEO client errors.
 
 ## One SQL runner
 
@@ -59,7 +63,7 @@ Hidden parameters read by `buildRenderJournal` (`cli/src/report-grouping.js`):
 
 - `expandedEntries`: `'all'` (`JOURNAL_EXPAND_ALL`), `'none'` (`JOURNAL_EXPAND_NONE`) or comma-joined entry keys. Absent or blank: no `meta.journal`.
 - `entryKeys`: comma-joined keys to keep (`'none'` keeps nothing). Absent or blank: every entry.
-- `entrySort`: `date` or `entry`, optional `:desc`. Default `date` ascending. The sort is stable.
+- `entrySort`: `date` or `entry`, optional `:desc`. Default `date` ascending. The sort is stable. Both keys order by date, then entry number: the number restarts every fiscal year and follows the date within it, so this is fiscal year, then number (ETP-6513 CP-36). Groups appear in the sort order.
 - `entryGroupBy`: one of `JOURNAL_GROUPINGS` (`''`, `day`, `month`, `family`).
 
 Shape: `{ by, groups: [{ key, label, entries, debit, credit }], totals: { debit, credit, entries, unbalanced } }`. Each entry: `key, factAcctGroupId, date, entryNo, documentType, docBaseType, isReturn, documentNo, family, bpName, description, lines, debit, credit, balanced, partial, open`. `balanced` is the whole entry: the SQL returns `entry_balanced` (all the entry's lines, ignoring line filters such as account, contact or org) and `entry_partial` (the lines returned are not the whole entry) on every row; `toJournalEntries` uses them, and falls back to the sum of the lines received (`partial: false`) when the rows carry no `entry_balanced` (mock data). Group labels come from `journalGroupLabel` (the contract's `entryFamily` option label for `family`; `Intl` in UTC for `day` / `month`). The UI string `unbalanced` is in `REPORT_UI_STRINGS`.
@@ -90,6 +94,19 @@ Pure functions (`cli/src/report-grouping.js`), shared by the SPA view and `/rend
   Each account adds `expanded` and `showLines` (open and has a line: a flat export prints its lines, else one row with its sums). Group labels come from `ledgerGroupLabel` (the value, or the contract's `labels.ledgerNoValue`).
 
 Functional reference: `docs/generated-custom-windows/report-general-ledger.md` in `etendo_schema_forge`.
+
+## Tax tree body (`body: 'taxes'`, ETP-6618)
+
+A contract with `"body": "taxes"` is the Tax Report's dynamic view (flag `dynamic-tax-report`, backend-only). Its data does not come from `/query` (which runs SQL contracts only): the screen POSTs straight to NEO `/sws/neo/tax-report`, whose handler answers `response.data = { purchase, sales, view }`. `view` is built by the handler only when the flag is on; it is the whole tree, already grouped, filtered, sorted and totalled (`{ groupBy, sort, sortDirection, search, taxIds, taxCategoryIds, sides: [{ side, ...amounts, invoiceCount, contactCount, groups }], kpis }`). Nothing in core recomputes an amount.
+
+On `/render`, `resolveReportData` adds `meta.taxes = buildRenderTaxes(data, params, contract, locale)` (`cli/src/report-grouping.js`) when `expandedGroups` is sent and the answer carries `view`; otherwise it returns null and the render is exactly the old one (rows stay the NEO object the legacy templates read).
+
+- `expandedGroups`: `'all'` (`TAX_EXPAND_ALL`), `'none'` (`TAX_EXPAND_NONE`), `'default'` (`TAX_EXPAND_DEFAULT`: every group open except the ones that list invoices) or comma-joined group keys.
+- `taxViewRows(view, isOpen)` flattens the tree into `{ kind: 'side' | 'group' | 'invoice', key, depth, side, path, ... }` rows, children only under open groups (`path`: the titles of the row's groups, outermost first; a rate group's title is `21 %`). `buildRenderTaxes` adds `sideLabel` and `pathText` (`path` joined with ` › `) to every row, so the flat Excel / CSV sheets can name each row's side and groups; `taxGroupOpener(expanded)` builds `isOpen`; `taxGroupKeys(view)` lists every group key (expand all).
+- KPI labels: `labels.kpi_<id>`, or `labels.kpi_<id>_withholding` when `taxType` is `withholding` (`taxKpiLabel`). Side labels: `labels.salesReceipts` / `labels.purchasesPayments`.
+- The contract must **not** declare a parameter named `groupBy`: `resolveGrouping` would fold the rows. The grouping, search and sort are view state the screen sends to NEO as `groupBy`, `search`, `sort`, `sortDirection` (plus `taxIds`, `taxCategoryIds`).
+
+Functional reference: `docs/generated-custom-windows/tax-report.md` in `etendo_schema_forge`.
 
 ## Columns by period (ETP-6239)
 
@@ -184,6 +201,10 @@ Functional reference for the first consumer, with the client side (Columnas, the
 
 `filterAndTransformParams` (`cli/src/report-filters.js`, used by `/render` and the dev plugin) builds the filter grid printed in PDF/HTML headers. A contract parameter with `"excludeFromSummary": true` stays a live control in the viewer but is never printed. Use it for a parameter that only drives the interactive view, such as the `ledgerStart` `dateFrom` of a point-in-time balance. Section-level `excludeFromSummary` works the same way for a whole section. Absent or `false`: unchanged.
 
+### Export filter grid: `dynamicLabels` (ETP-6618)
+
+`filterAndTransformParams(params, contract, locale, { dynamicLabels })` picks each printed label in this order: the parameter's `dynamicLabel` (only when `dynamicLabels` is `true`), then `summaryLabel`, then `label`. `/render` reads `dynamicLabels` from the request body, next to `format`, `params` and `locale`. Only the literal `true` turns it on, so the export of an interactive view can name its filters as its panel does. Example: the Tax Report view sends `{ format: 'pdf', params, locale, dynamicLabels: true }`, and its `dateFrom` / `dateTo` print as Desde / Hasta. Absent or not `true`, as from the classic viewer and from Stock today, the grid prints `summaryLabel` / `label` exactly as before. The dev engine (`vite-plugins/report-api.js` in `etendo_schema_forge`) reads the same field.
+
 ## Shared DB pool, timeout and cancel (ETP-6146)
 
 `cli/src/report-db.js`. The report server (`tools/report-server/server.js`) keeps one module-level pool for `/render`, `/query`, the logo lookup and the selectors, capped at `REPORT_DB_POOL_MAX` pooled connections. Dedicated cancellation connections are an explicit exception to that cap, described below. `handleReportQuery` takes `pool` (shared, never ended) instead of `createPool` (per request, ended: the dev engine); `createPool` still works.
@@ -212,7 +233,7 @@ A contract that declares `tree: 'groups'` and has `sql.query` (`isGroupsTree`) i
 
 **Request.** `groupBy`, `thenBy` (`warehouse` | `category` | `product` | `none`; unknown values are whitelisted away, a repeated dimension or `none` drops a level, an empty first level falls back to the contract's `groupBy` default), `sortBy` (`name` | `qty` | `value`) and `sortDir`, applied among siblings, and `compareDate` (its presence turns `compare` on). `groupsOptions` is the one definition for `/query` and `/render`, so a printed tree is the screen's.
 
-**Answer.** `rows` is the flat tree in display order (`node_id`, `parentId`, `indent`, `type: 'group' | 'item'`, `childCount`, `qty`, `value`, the `_ref` and variation fields, `soldOut`); unit cost is only on items. `totals` has the sums and `itemCount`; `kpis` has `stockValue`, `units`, their `_Ref`, `productCount`, `productsWithStock` (quantity different from zero), `productsWithoutStock` (exactly zero), `productsWithStockRef`, `soldOutCount` (compared > 0 and current exactly 0) and `currency`. Grouped by category alone the leaves of a product across warehouses merge into one item. Rules, KPI definitions and an example answer are in `docs/dynamic-reports.md` in `etendo_schema_forge`.
+**Answer.** `rows` is the flat tree in display order (`node_id`, `parentId`, `indent`, `type: 'group' | 'item'`, `childCount`, `qty`, `value`, the `_ref` and variation fields, `soldOut`, `uom`); unit cost is only on items. `totals` has the sums, `itemCount` and `uom`; `kpis` has `stockValue`, `units`, their `_Ref`, `productCount`, `productsWithStock` (quantity different from zero), `productsWithoutStock` (exactly zero), `productsWithStockRef`, `productsWithoutStockRef` (the same two counts at the compared date, null without a comparison; ref "without" = `productCount` minus ref "with"), `soldOutCount` (compared > 0 and current exactly 0) and `currency`. Grouped by category alone the leaves of a product across warehouses merge into one item. **`uom`** (ETP-6417 CP-26): on an item its own unit of measure (`''` when it has none); on a group and on `totals` the single unit all the leaves under it share (leaves flagged out with `in_report` false do not count), or **`null` when they mix several** (`commonUom`; `''` and a named unit count as different, no leaves = `''`). A `null` `uom` says the node's `qty` / `qty_ref` / `qtyVariation` / `qtyVariationPct` are a sum of unlike units and must not be shown: the screen, the PDF, the Excel and the CSV print "—" (an empty cell in the machine formats) for them and no unit; `value`, `value_ref` and their change still sum. `kpis.units` / `unitsRef` remain in the answer but are no longer displayed (no units card). Rules, KPI definitions and an example answer are in `docs/dynamic-reports.md` in `etendo_schema_forge`.
 
 **No row cap.** `runReportSql` skips `limit` for a groups contract (and `/render` skips `applyLimitToSql`): a cap would drop leaves and make the totals lie, exactly as for the chart tree. The statement timeout is the only bound.
 

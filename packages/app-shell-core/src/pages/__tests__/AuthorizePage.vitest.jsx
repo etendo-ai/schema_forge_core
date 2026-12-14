@@ -293,6 +293,31 @@ describe('AuthorizePage', () => {
       expect(screen.getByText('https://example.com/callback')).toBeInTheDocument();
     });
 
+    it('warns that an unknown https host is unverified (ETP-6583)', () => {
+      renderPage();
+      const box = screen.getByTestId('oauth-redirect-trust');
+      expect(box).toHaveAttribute('data-trust', 'unverified');
+      expect(box).toHaveTextContent('example.com');
+      expect(box).toHaveTextContent('oauthRedirectUnverifiedWarning');
+    });
+
+    it('vouches for the Claude callback without a warning (ETP-6583)', () => {
+      mockSearchParams.set('redirect_uri', 'https://claude.ai/api/mcp/auth_callback');
+      renderPage();
+      const box = screen.getByTestId('oauth-redirect-trust');
+      expect(box).toHaveAttribute('data-trust', 'verified');
+      expect(box).toHaveTextContent('oauthRedirectVerified');
+      expect(box).not.toHaveTextContent('Warning');
+    });
+
+    it('flags a loopback redirect as an app on this computer (ETP-6583)', () => {
+      mockSearchParams.set('redirect_uri', 'http://127.0.0.1:3118/callback');
+      renderPage();
+      const box = screen.getByTestId('oauth-redirect-trust');
+      expect(box).toHaveAttribute('data-trust', 'local');
+      expect(box).toHaveTextContent('oauthRedirectLocalWarning');
+    });
+
     it('handles authorize click - success flow', async () => {
       const user = userEvent.setup();
       const mockRedirectUrl = 'https://example.com/callback?code=abc';
@@ -609,8 +634,10 @@ describe('AuthorizePage', () => {
         response_type: 'code',
       });
       renderPage();
-      // Should render with default scope 'etendo:read etendo:write' -> 2 badges
-      const badges = screen.getAllByTestId('badge');
+      // Should render with default scope 'etendo:read etendo:write' -> 2 scope badges
+      // (the redirect-trust badge is not a scope)
+      const trust = screen.getByTestId('oauth-redirect-trust');
+      const badges = screen.getAllByTestId('badge').filter((b) => !trust.contains(b));
       expect(badges.length).toBe(2);
     });
 

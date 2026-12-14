@@ -38,6 +38,13 @@ import {
   shapeLedger,
   ledgerGroupLabel,
   buildRenderLedger,
+  TAX_EXPAND_ALL,
+  TAX_EXPAND_NONE,
+  TAX_EXPAND_DEFAULT,
+  taxGroupOpener,
+  taxGroupKeys,
+  taxViewRows,
+  buildRenderTaxes,
 } from '../src/report-grouping.js';
 
 const DIMENSION_CONTRACT = {
@@ -1592,10 +1599,23 @@ describe('Journal entries (ETP-6513)', () => {
       assert.deepEqual(sortJournalEntries(es, 'date').map((e) => e.entryNo), [1, 3, 2]);
       assert.deepEqual(sortJournalEntries(es, 'date', 'desc').map((e) => e.entryNo), [2, 3, 1]);
     });
-    it('sorts by entry number, nulls last', () => {
-      const withNull = [...es, { ...es[0], key: 'x', entryNo: null }];
-      assert.deepEqual(sortJournalEntries(withNull, 'entry').map((e) => e.entryNo), [1, 2, 3, null]);
-      assert.deepEqual(sortJournalEntries(es, 'entry', 'desc').map((e) => e.entryNo), [3, 2, 1]);
+    // CP-36: the number restarts every fiscal year, so `entry` sorts by fiscal year, then number.
+    const twoYears = [
+      { key: 'a', date: '2026-01-01', entryNo: 1 }, { key: 'b', date: '2026-02-02', entryNo: 5 },
+      { key: 'c', date: '2025-11-03', entryNo: 9 }, { key: 'd', date: '2025-12-31', entryNo: 15 },
+      { key: 'e', date: '2026-01-20', entryNo: 3 }, { key: 'f', date: '2025-11-20', entryNo: 10 },
+    ];
+    it('sorts by entry number within each fiscal year, never interleaving two years', () => {
+      assert.deepEqual(sortJournalEntries(twoYears, 'entry').map((e) => e.entryNo), [9, 10, 15, 1, 3, 5]);
+      assert.deepEqual(sortJournalEntries(twoYears, 'entry', 'desc').map((e) => e.entryNo), [5, 3, 1, 15, 10, 9]);
+    });
+    it('within one fiscal year, sorts by entry number (same day included); a missing number goes last that day', () => {
+      const oneYear = [
+        { key: 'a', date: '2026-03-01', entryNo: 3 }, { key: 'b', date: '2026-01-10', entryNo: 1 },
+        { key: 'c', date: '2026-03-01', entryNo: null }, { key: 'd', date: '2026-03-01', entryNo: 2 },
+      ];
+      assert.deepEqual(sortJournalEntries(oneYear, 'entry').map((e) => e.entryNo), [1, 2, 3, null]);
+      assert.deepEqual(sortJournalEntries(oneYear, 'entry', 'desc').map((e) => e.entryNo), [null, 3, 2, 1]);
     });
     it('is stable for ties and does not mutate its input', () => {
       const a = { date: '2026-01-01', entryNo: 1, key: 'a' };
@@ -1638,6 +1658,18 @@ describe('Journal entries (ETP-6513)', () => {
       const bad = buildRenderJournal(rows, { expandedEntries: 'all', entrySort: 'bogus', entryGroupBy: 'bogus' }, contract);
       assert.equal(bad.by, '');
       assert.deepEqual(bad.groups[0].entries.map((e) => e.entryNo), [1, 3, 2]);
+    });
+    it('CP-36: the export sorts by fiscal year then number, and month groups follow that order', () => {
+      const span = [
+        line('n1', '2026-01-01', 1, 5, 5), line('n2', '2026-02-02', 5, 5, 5),
+        line('o1', '2025-11-03', 9, 5, 5), line('o2', '2025-12-31', 15, 5, 5),
+      ];
+      const asc = buildRenderJournal(span, { expandedEntries: 'all', entrySort: 'entry', entryGroupBy: 'month' }, contract);
+      assert.deepEqual(asc.groups.map((g) => g.key), ['2025-11', '2025-12', '2026-01', '2026-02']);
+      assert.deepEqual(asc.groups.flatMap((g) => g.entries.map((e) => e.entryNo)), [9, 15, 1, 5]);
+      const desc = buildRenderJournal(span, { expandedEntries: 'all', entrySort: 'entry:desc', entryGroupBy: 'month' }, contract);
+      assert.deepEqual(desc.groups.map((g) => g.key), ['2026-02', '2026-01', '2025-12', '2025-11']);
+      assert.deepEqual(desc.groups.flatMap((g) => g.entries.map((e) => e.entryNo)), [5, 1, 15, 9]);
     });
   });
 });
@@ -1827,6 +1859,119 @@ describe('General Ledger account blocks', () => {
       const l = buildRenderLedger(rows, opening, { expandedAccounts: 'all', includeZero: true }, contract);
       assert.equal(l.accounts.length, 3);
       assert.equal(l.accounts[0].groups[0].label, '');
+    });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Tax Report dynamic view: the handler's `data.view` cut to the open groups
+// ---------------------------------------------------------------------------
+describe('Tax Report view rows', () => {
+  const amt = (b) => ({ taxBaseAmt: b, taxAmt: b / 10, totalAmt: b * 1.1 });
+  const inv = (docNo, rate, base) => ({ docNo, docType: 'Factura (Cliente)', rate, invoiceId: `id-${docNo}`, ...amt(base) });
+  const leaf = (key, level, label, rate, invoices, extra = {}) => ({
+    key, level, id: label, label, rate, ...extra, invoiceCount: invoices.length, ...amt(invoices.reduce((s, i) => s + i.taxBaseAmt, 0)), invoices,
+  });
+  const node = (key, level, label, rate, groups, extra = {}) => ({
+    key, level, id: label, label, rate, ...extra, ...amt(groups.reduce((s, g) => s + g.taxBaseAmt, 0)), groups,
+  });
+  // One side per grouping, shaped as TaxReportView builds it: tax = [TAX], category = [CATEGORY, TAX],
+  // rateContact = [RATE, CONTACT, TAX]. The category group mixes 21 % and 0 %, so the handler sends rate null.
+  const VIEWS = {
+    tax: [leaf('sales|tax:t21', 'tax', 'IVA 21%', 21, [inv('F-1', 21, 100)]), leaf('sales|tax:t0', 'tax', 'Exento', 0, [inv('F-2', 0, 50)])],
+    category: [node('sales|category:c1', 'category', 'General', null, [
+      leaf('sales|category:c1|tax:t21', 'tax', 'IVA 21%', 21, [inv('F-1', 21, 100)]),
+      leaf('sales|category:c1|tax:t0', 'tax', 'Exento', 0, [inv('F-2', 0, 50)]),
+    ])],
+    rateContact: [node('sales|rate:21', 'rate', '21', 21, [
+      node('sales|rate:21|contact:bp1', 'contact', 'Acme', null, [
+        leaf('sales|rate:21|contact:bp1|tax:t21', 'tax', 'IVA 21%', 21, [inv('F-1', 21, 100)]),
+      ], { bpTaxId: 'B123' }),
+    ])],
+  };
+  const viewOf = (groupBy, extraSides = []) => ({
+    groupBy,
+    kpis: [{ id: 'outputTax', type: 'amount', value: 15 }],
+    sides: [{ side: 'sales', invoiceCount: 2, contactCount: 1, ...amt(150), groups: VIEWS[groupBy] }, ...extraSides],
+  });
+  const shape = (rows) => rows.map((r) => [r.kind, r.level ?? '', r.depth, r.rate ?? null]);
+
+  describe('taxViewRows — one tree per grouping, all open', () => {
+    const cases = {
+      tax: [['side', '', 0, null], ['group', 'tax', 1, 21], ['invoice', '', 2, 21], ['group', 'tax', 1, 0], ['invoice', '', 2, 0]],
+      category: [['side', '', 0, null], ['group', 'category', 1, null], ['group', 'tax', 2, 21], ['invoice', '', 3, 21], ['group', 'tax', 2, 0], ['invoice', '', 3, 0]],
+      rateContact: [['side', '', 0, null], ['group', 'rate', 1, 21], ['group', 'contact', 2, null], ['group', 'tax', 3, 21], ['invoice', '', 4, 21]],
+    };
+    for (const [groupBy, expected] of Object.entries(cases)) {
+      it(`${groupBy}: side, groups depth first, invoices under their leaf group; mixed / contact rate null, 0 kept`, () => {
+        assert.deepEqual(shape(taxViewRows(viewOf(groupBy), () => true)), expected);
+      });
+    }
+
+    it('an invoice carries its group path and a key derived from its group; a rate group is titled "21 %"', () => {
+      const rows = taxViewRows(viewOf('rateContact'), () => true);
+      const invoice = rows.find((r) => r.kind === 'invoice');
+      assert.deepEqual(invoice.path, ['21 %', 'Acme', 'IVA 21%']);
+      assert.equal(invoice.key, 'sales|rate:21|contact:bp1|tax:t21#0');
+      assert.equal(invoice.docType, 'Factura (Cliente)');
+      const contact = rows.find((r) => r.level === 'contact');
+      assert.equal(contact.bpTaxId, 'B123');
+      assert.equal(contact.hasInvoices, false);
+    });
+  });
+
+  describe('taxGroupOpener / taxGroupKeys', () => {
+    const view = viewOf('category');
+    const openKeys = (expanded) => taxViewRows(view, taxGroupOpener(expanded)).filter((r) => r.kind === 'group' && r.open).map((r) => r.key);
+    const all = taxGroupKeys(view);
+
+    it('taxGroupKeys lists every group depth first', () => {
+      assert.deepEqual(all, ['sales|category:c1', 'sales|category:c1|tax:t21', 'sales|category:c1|tax:t0']);
+    });
+
+    const cases = [
+      [TAX_EXPAND_ALL, all],
+      [TAX_EXPAND_NONE, []],
+      [TAX_EXPAND_DEFAULT, ['sales|category:c1']], // the invoices start collapsed
+      ['', ['sales|category:c1']],
+      [null, ['sales|category:c1']],
+      ['sales|category:c1, sales|category:c1|tax:t0', ['sales|category:c1', 'sales|category:c1|tax:t0']],
+    ];
+    for (const [expanded, expected] of cases) {
+      it(`expandedGroups ${JSON.stringify(expanded)} opens ${expected.length} group(s)`, () => {
+        assert.deepEqual(openKeys(expanded), expected);
+      });
+    }
+
+    it('none keeps only the side and its first level, with no invoice rows', () => {
+      const rows = taxViewRows(view, taxGroupOpener(TAX_EXPAND_NONE));
+      assert.deepEqual(rows.map((r) => r.kind), ['side', 'group']);
+    });
+  });
+
+  describe('buildRenderTaxes', () => {
+    const contract = {
+      labels: {
+        salesReceipts: { es_ES: 'Ventas / Cobros' }, purchasesPayments: { es_ES: 'Compras / Pagos' },
+        kpi_outputTax: { es_ES: 'IVA repercutido' }, kpi_outputTax_withholding: { es_ES: 'Retenciones practicadas' },
+      },
+    };
+
+    it('is null for the old viewer (no expandedGroups) and for a flag-off answer (no view)', () => {
+      const data = { view: viewOf('tax') };
+      for (const expandedGroups of [undefined, null, '']) assert.equal(buildRenderTaxes(data, { expandedGroups }, contract, 'es_ES'), null);
+      assert.equal(buildRenderTaxes({ purchase: [], sales: [] }, { expandedGroups: 'all' }, contract, 'es_ES'), null);
+    });
+
+    it('labels sides and KPIs, joins the path for the flat sheets, and lists only the sides the handler sent', () => {
+      const out = buildRenderTaxes({ view: viewOf('rateContact') }, { expandedGroups: 'all', taxType: 'withholding' }, contract, 'es_ES');
+      assert.equal(out.groupBy, 'rateContact');
+      assert.deepEqual(out.sides.map((s) => [s.side, s.label]), [['sales', 'Ventas / Cobros']]);
+      assert.ok(out.rows.every((r) => r.side === 'sales' && r.sideLabel === 'Ventas / Cobros'));
+      assert.equal(out.rows[0].label, 'Ventas / Cobros');
+      assert.equal(out.rows.at(-1).pathText, '21 % › Acme › IVA 21%');
+      assert.equal(out.kpis[0].label, 'Retenciones practicadas');
+      assert.equal(buildRenderTaxes({ view: viewOf('tax') }, { expandedGroups: 'all' }, contract, 'es_ES').kpis[0].label, 'IVA repercutido');
     });
   });
 });

@@ -38,6 +38,14 @@
           },
           "parentEntity": { "type": ["string", "null"] },
           "parentField": { "type": ["string", "null"] },
+          "ocrMemory": {
+            "type": "object",
+            "required": ["sourceTextColumn"],
+            "properties": {
+              "sourceTextColumn": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" }
+            },
+            "additionalProperties": false
+          },
           "fields": {
             "type": "array",
             "items": {

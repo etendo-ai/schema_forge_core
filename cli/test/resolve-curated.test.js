@@ -58,6 +58,7 @@ describe('resolveCurated', () => {
         detailEntity: null,
         salesTheme: false,
         noHeaderBorder: true,
+        recordToolbarOverflow: true,
         draftMode: {
           enabled: true,
           processField: 'documentAction',
@@ -122,6 +123,7 @@ describe('resolveCurated', () => {
       summaryFields: ['grandTotal'],
       salesTheme: false,
       noHeaderBorder: true,
+      recordToolbarOverflow: true,
       // ETP-3914 — rowQuickActions intentionally absent: feature is ON by default,
       // contract only carries the block when the user overrides defaults.
     });
@@ -284,6 +286,23 @@ describe('resolveCurated — window.showDetailFooterTotals passthrough', () => {
     const decisions = { window: {} };
     const { schema } = await resolveCurated(schemaRaw, { rules: [] }, decisions);
     assert.equal(Object.hasOwn(schema.window, 'showDetailFooterTotals'), false);
+  });
+});
+
+describe('resolveCurated — window.customFields passthrough (ETP-6590)', () => {
+  const schemaRaw = { window: { id: '900', name: 'Item' }, entities: [] };
+
+  for (const value of [true, false, { enabled: false }, { tabOrder: 3 }]) {
+    it(`passes ${JSON.stringify(value)} through to the curated window object`, async () => {
+      const decisions = { window: { customFields: value } };
+      const { schema } = await resolveCurated(schemaRaw, { rules: [] }, decisions);
+      assert.deepStrictEqual(schema.window.customFields, value);
+    });
+  }
+
+  it('does not add customFields when not declared', async () => {
+    const { schema } = await resolveCurated(schemaRaw, { rules: [] }, { window: {} });
+    assert.equal(Object.hasOwn(schema.window, 'customFields'), false);
   });
 });
 

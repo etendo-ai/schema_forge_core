@@ -1199,18 +1199,23 @@ export function searchJournalEntries(entries, text, formatAmount = null) {
     .some((v) => v != null && String(v).toLowerCase().includes(needle)));
 }
 
-/** The sort keys of the Journal list. `entry` sorts by number, ties (two fiscal years) by date. */
+/** The sort keys of the Journal list. `entry` sorts by fiscal year, then number (ETP-6513 CP-36). */
 export const JOURNAL_SORTS = ['date', 'entry'];
 
-/** A stable sort of the entries by `date` (then number) or `entry` (then date); `desc` reverses it. */
-export function sortJournalEntries(entries, by = 'date', dir = 'asc') {
+/**
+ * A stable sort of the entries by `date` or `entry` (both: date, then number); `desc` reverses it.
+ * `entry` must order by fiscal year, then number: the number restarts at 1 every fiscal year
+ * (`entry_numbers` CTE). Inside a year the SQL numbers the entries in date order and fiscal years
+ * never overlap in dates, so date-then-number IS year-then-number, non-calendar years included.
+ * Do not sort `entry` by the number first: two fiscal years would interleave (1, 1, 2, 2...).
+ */
+export function sortJournalEntries(entries, _by = 'date', dir = 'asc') {
   const num = (e) => (e.entryNo == null ? Number.MAX_SAFE_INTEGER : Number(e.entryNo));
   const byDate = (a, b) => a.date.localeCompare(b.date);
   const byNo = (a, b) => num(a) - num(b);
-  const [first, second] = by === 'entry' ? [byNo, byDate] : [byDate, byNo];
   const sign = dir === 'desc' ? -1 : 1;
   return entries.map((e, i) => [e, i])
-    .sort(([a, ia], [b, ib]) => sign * (first(a, b) || second(a, b)) || ia - ib)
+    .sort(([a, ia], [b, ib]) => sign * (byDate(a, b) || byNo(a, b)) || ia - ib)
     .map(([e]) => e);
 }
 
@@ -1440,5 +1445,132 @@ export function buildRenderLedger(rows, openingRows = [], params = {}, contract 
       showLines: (open === null || open.has(a.key)) && a.groups.some((g) => g.lines.length > 0),
       groups: a.groups.map((g) => ({ ...g, label: ledger.by ? ledgerGroupLabel(g.key, contract, locale) : '' })),
     })),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Tax Report (ETP-6618): the handler's `data.view`, as the screen and the export show it
+// ---------------------------------------------------------------------------
+
+/**
+ * `expandedGroups` of a Tax Report render: `all` (every group open, invoices shown), `none` (every group closed:
+ * only the first level of each side), `default` (what the view opens with: every group open except the ones that
+ * list invoices, so the invoices start collapsed) or a comma-joined list of the open group keys.
+ */
+export const TAX_EXPAND_ALL = 'all';
+export const TAX_EXPAND_NONE = 'none';
+export const TAX_EXPAND_DEFAULT = 'default';
+
+/** The groupings the handler answers (`view.groupBy`), in the order the view offers them. */
+export const TAX_GROUPINGS = ['tax', 'category', 'rateContact'];
+
+/** True for a group whose children are invoice lines (the last level of the tree). */
+export const isTaxLeafGroup = (group) => Array.isArray(group?.invoices);
+
+/**
+ * `isOpen(group)` for an `expandedGroups` value (see TAX_EXPAND_*). Anything unknown or empty reads as `default`.
+ * @param {string} expanded
+ * @returns {(group: object) => boolean}
+ */
+export function taxGroupOpener(expanded) {
+  const value = expanded == null ? '' : String(expanded);
+  if (value === TAX_EXPAND_ALL) return () => true;
+  if (value === TAX_EXPAND_NONE) return () => false;
+  if (value === '' || value === TAX_EXPAND_DEFAULT) return (g) => !isTaxLeafGroup(g);
+  const open = new Set(keyList(value));
+  return (g) => open.has(g.key);
+}
+
+/** Every group key of the view, depth first (what "expand all" opens). */
+export function taxGroupKeys(view) {
+  const keys = [];
+  const walk = (groups) => {
+    for (const g of groups || []) {
+      keys.push(g.key);
+      walk(g.groups);
+    }
+  };
+  for (const side of view?.sides || []) walk(side.groups);
+  return keys;
+}
+
+const TAX_AMOUNT_FIELDS = ['taxBaseAmt', 'taxAmt', 'totalAmt'];
+const taxAmounts = (node) => Object.fromEntries(TAX_AMOUNT_FIELDS.map((f) => [f, Number(node?.[f] ?? 0)]));
+
+/** A group's printed title: a rate group's label is the bare rate ("21"), printed as "21 %". */
+const taxGroupTitle = (g) => (g.level === 'rate' && g.label !== undefined && g.label !== '' ? `${g.label} %` : (g.label ?? ''));
+
+/**
+ * The rows the screen and the export list, in order: per side, a `side` row, then its groups depth first; a group's
+ * children (sub-groups or `invoice` rows) only when `isOpen(group)`. Every row carries `kind`, `key`, `depth`, `side`,
+ * `path` (the titles of its groups, outermost first: a group's ends with its own, an invoice's with its group's, so a
+ * flat sheet can be filtered by it) and the three amounts; a group also `level`, `label`, `title`, `rate`, `bpTaxId`,
+ * `invoiceCount`, `contactCount`, `open`, `hasInvoices`; an invoice the handler's leaf fields. Pure: the amounts are
+ * the handler's, nothing is recomputed.
+ * @param {object} view the handler's `data.view`
+ * @param {(group: object) => boolean} isOpen
+ */
+export function taxViewRows(view, isOpen) {
+  const rows = [];
+  const walk = (groups, depth, side, parents) => {
+    for (const g of groups || []) {
+      const open = Boolean(isOpen(g));
+      const title = taxGroupTitle(g);
+      const path = [...parents, title];
+      rows.push({
+        kind: 'group', key: g.key, depth, side, path, level: g.level, id: g.id, label: g.label ?? '', title, rate: g.rate ?? null,
+        bpTaxId: g.bpTaxId ?? '', invoiceCount: g.invoiceCount ?? 0, contactCount: g.contactCount ?? 0,
+        open, hasInvoices: isTaxLeafGroup(g), ...taxAmounts(g),
+      });
+      if (!open) continue;
+      if (isTaxLeafGroup(g)) {
+        g.invoices.forEach((inv, i) => rows.push({ ...inv, kind: 'invoice', key: `${g.key}#${i}`, depth: depth + 1, side, path, ...taxAmounts(inv) }));
+      } else {
+        walk(g.groups, depth + 1, side, path);
+      }
+    }
+  };
+  for (const side of view?.sides || []) {
+    rows.push({ kind: 'side', key: side.side, depth: 0, side: side.side, path: [], invoiceCount: side.invoiceCount ?? 0, contactCount: side.contactCount ?? 0, ...taxAmounts(side) });
+    walk(side.groups, 1, side.side, []);
+  }
+  return rows;
+}
+
+const TAX_SIDE_LABELS = { sales: 'salesReceipts', purchase: 'purchasesPayments' };
+
+/** The label of a KPI card: `kpi_<id>_withholding` first when the report is on withholdings, else `kpi_<id>`. */
+export function taxKpiLabel(id, contract = {}, locale = 'en_US', taxType = 'tax') {
+  const labels = contract.labels || {};
+  const own = taxType === 'withholding' ? labels[`kpi_${id}_withholding`] : null;
+  return pickLabel(own || labels[`kpi_${id}`], locale, id);
+}
+
+/**
+ * What a Tax Report RENDER prints, from the handler's answer and the interactive view's params; null when the view
+ * did not send `expandedGroups` (the old viewer) or the answer has no `view` (flag `dynamic-tax-report` off), so that
+ * export renders exactly as before.
+ * - `data`: the handler's `response.data` (`{ purchase, sales, view }`).
+ * - `params.expandedGroups`: see TAX_EXPAND_*.
+ * Returns `{ groupBy, kpis: [{ id, type, value, label }], sides: [{ side, label, ...amounts }], rows }` (`rows` as
+ * `taxViewRows`, each with `sideLabel` and `pathText`, each side row with its `label`).
+ */
+export function buildRenderTaxes(data, params = {}, contract = {}, locale = 'en_US') {
+  const expanded = params.expandedGroups;
+  const view = data?.view;
+  if (expanded === undefined || expanded === null || expanded === '' || !view) return null;
+  const sideLabel = (side) => pickLabel(contract.labels?.[TAX_SIDE_LABELS[side]], locale, side);
+  // Every row names its side (`sideLabel`) and its groups as one text (`pathText`), for the flat Excel / CSV sheets.
+  const rows = taxViewRows(view, taxGroupOpener(expanded)).map((r) => ({
+    ...r,
+    sideLabel: sideLabel(r.side),
+    pathText: r.path.join(' › '),
+    ...(r.kind === 'side' ? { label: sideLabel(r.side) } : {}),
+  }));
+  return {
+    groupBy: view.groupBy,
+    kpis: (view.kpis || []).map((k) => ({ ...k, label: taxKpiLabel(k.id, contract, locale, params.taxType) })),
+    sides: (view.sides || []).map((s) => ({ side: s.side, label: sideLabel(s.side), invoiceCount: s.invoiceCount ?? 0, contactCount: s.contactCount ?? 0, ...taxAmounts(s) })),
+    rows,
   };
 }

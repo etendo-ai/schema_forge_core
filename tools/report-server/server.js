@@ -27,7 +27,7 @@ import { fileURLToPath } from 'node:url';
 import { registerReportHelpers, computeDocumentQrDataUrl, buildJsreportHelpersString } from '../../cli/src/report-html-helpers.js';
 import { listReportDescriptors } from '../../cli/src/report-descriptor.js';
 import { pickLabel, pickUiStrings, buildContractLabels } from '../../cli/src/report-i18n.js';
-import { resolveGrouping, buildNestedGroups, buildRenderAccountTree, buildRenderChartTree, buildRenderJournal, buildRenderLedger } from '../../cli/src/report-grouping.js';
+import { resolveGrouping, buildNestedGroups, buildRenderAccountTree, buildRenderChartTree, buildRenderJournal, buildRenderLedger, buildRenderTaxes } from '../../cli/src/report-grouping.js';
 import { applyPlaceholders } from '../../cli/src/report-sql.js';
 import { filterAndTransformParams } from '../../cli/src/report-filters.js';
 import { hydrateDocumentBranding, resolveCompanyLogoDataUrl } from '../../cli/src/report-branding.js';
@@ -35,6 +35,7 @@ import { resolveReportSession, reportAuthErrorBody, assertReportOrgAccess, asser
 import { handleReportQuery, runReportSql, isChartTreeRender, isGroupsTreeRender, reportAccessId, invalidDateParam } from '../../cli/src/report-query.js';
 import { buildRenderGroupsTree, groupsTemplateFile } from '../../cli/src/report-groups.js';
 import { getSharedPool, withReportClient, closeSharedPool, abortOnClose, getRenderStatementTimeoutMs, ReportTimeoutError } from '../../cli/src/report-db.js';
+import { reportUpstreamError, reportUpstreamErrorBody } from '../../cli/src/report-upstream.js';
 import { buildPeriodMeta, normalizeCompareMode, maxPeriodBucketsFor } from '../../cli/src/report-periods.js';
 
 const _require = createRequire(import.meta.url);
@@ -174,7 +175,7 @@ async function fetchReportData(reportId, { limit, session, params = {}, locale, 
     });
     if (!neoRes.ok) {
       const text = await neoRes.text().catch(() => '');
-      throw new Error(`Report data request failed (${neoRes.status}): ${text.slice(0, 200)}`);
+      throw reportUpstreamError(neoRes.status, text);
     }
     const data = await neoRes.json();
     let rows = extractRowsFromData(data, contract, limit);
@@ -367,6 +368,14 @@ function resolveReportData(result, params, locale) {
     return { ...resolveGrouping(contract, { ...params, groupBy: '' }, null, locale), rows: groups.rows, openingRows, chartMeta: groups.meta };
   }
 
+  // ETP-6618: the Tax Report's dynamic view (flag `dynamic-tax-report`). NEO answers an object, not rows; its `view`
+  // is the tree the screen shows, and buildRenderTaxes cuts it to the groups the screen has open (`expandedGroups`).
+  // Without `expandedGroups` (old viewer) or without `view` (flag off) it returns null and nothing below changes.
+  const taxes = contract.body === 'taxes' && rows && !Array.isArray(rows) ? buildRenderTaxes(rows, params, contract, locale) : null;
+  if (taxes) {
+    return { ...resolveGrouping(contract, { ...params, groupBy: '' }, null, locale), rows, openingRows, chartMeta: { taxes } };
+  }
+
   // Account-report tree reports (ETP-4899 — Profit & Loss, Balance Sheet): the
   // SQL returns the FLAT node list, and the indented tree (roll-up, formula
   // nodes, account-level cutoff) is assembled here, replacing `rows` so
@@ -450,7 +459,12 @@ async function queryReport(queryMatch, req, res) {
 function respondRenderError(res, e) {
   if (e?.name === 'ReportPeriodsError') json(res, e.status, { error: e.message, code: e.code });
   else if (e instanceof ReportTimeoutError) json(res, 504, { error: 'REPORT_TIMEOUT', code: 'REPORT_TIMEOUT' });
-  else json(res, 500, { error: e.message });
+  else if (e?.name === 'ReportUpstreamError') {
+    // ETP-6661: NEO's 4xx refusal keeps its status and body; 401/5xx become 502.
+    // follow-up: Dev report plugin parity for NEO client errors
+    const { status, body } = reportUpstreamErrorBody(e);
+    json(res, status, body);
+  } else json(res, 500, { error: e.message });
 }
 
 /**
@@ -464,7 +478,8 @@ function respondRenderError(res, e) {
 async function renderReport(renderMatch, req, res) {
   const reportId = renderMatch[1];
   const body = await readBody(req);
-  const { format = 'html', limit, params = {}, locale = 'en_US' } = JSON.parse(body || '{}');
+  // `dynamicLabels` (ETP-6618): an interactive view's export names its filters as the panel does (report-filters.js).
+  const { format = 'html', limit, params = {}, locale = 'en_US', dynamicLabels = false } = JSON.parse(body || '{}');
 
   // ETP-5460: resolve identity from the session cookie BEFORE any report
   // data fetch — a missing/invalid/CSRF-rejected session must reach the SPA
@@ -494,7 +509,7 @@ async function renderReport(renderMatch, req, res) {
       rows, chartMeta, groupLabel, descriptionLabel, dimensionLabel, dimensionField, tbGroups, openingRows,
     } = resolveReportData(result, params, locale);
 
-    const activeFilters = filterAndTransformParams(params, contract, locale);
+    const activeFilters = filterAndTransformParams(params, contract, locale, { dynamicLabels: dynamicLabels === true });
 
     const artifactDir = join(ARTIFACTS_DIR, reportId);
     // Excel/CSV get their own flat, calculation-friendly template when the report

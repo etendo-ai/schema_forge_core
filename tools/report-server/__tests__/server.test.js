@@ -243,6 +243,18 @@ describe('report-server helpers', () => {
       );
       assert.equal(result[0].value, 'Business Partner');
     });
+
+    // ETP-6618: an interactive view's export (render body `dynamicLabels: true`) names a filter as its panel does.
+    it('prints dynamicLabel only when the export asks for the dynamic labels', () => {
+      const contract = { parameters: [
+        { name: 'dateFrom', type: 'date', label: { es_ES: 'Desde Fecha' }, dynamicLabel: { es_ES: 'Desde' } },
+        { name: 'compareDate', type: 'date', label: { es_ES: 'Fecha' }, summaryLabel: { es_ES: 'Comparado con' } },
+      ] };
+      const params = { dateFrom: '2026-01-01', compareDate: '2025-01-01' };
+      const labels = (opts) => filterAndTransformParams(params, contract, 'es_ES', opts).map((f) => f.label);
+      assert.deepEqual(labels(), ['Desde Fecha', 'Comparado con']);
+      assert.deepEqual(labels({ dynamicLabels: true }), ['Desde', 'Comparado con']);
+    });
   });
 
   describe('calculateTotals', () => {
@@ -522,7 +534,7 @@ describe('report i18n', () => {
     });
 
     it('reads the locale the frontend already sends on render', () => {
-      assert.match(SERVER_SRC, /locale = 'en_US' \} = JSON\.parse\(body/);
+      assert.match(SERVER_SRC, /locale = 'en_US'(, [^}]*)? \} = JSON\.parse\(body/);
     });
 
     it('has no hardcoded en_US lookups left', () => {
