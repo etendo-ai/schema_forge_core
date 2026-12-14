@@ -35,6 +35,12 @@
  *     // `filterable: true` (`isFilterableColumn`'s `type: 'custom'` opt-in) and,
  *     // when the column must not render as an actual grid cell,
  *     // `filterOnly: true`.
+ *   andOnly: boolean,
+ *     // ETP-6591 — the backend can only AND this column's condition with the
+ *     // rest of the filter (e.g. custom fields, sent as their own param through
+ *     // `toQueryParams`). AdvancedFilterBuilder leaves it out of the field picker
+ *     // while the draft joins rows with OR (except on a row already holding it),
+ *     // disables OR while a row holds it, and shows `advancedFilterAndOnlyHint`.
  *
  *   // Sort config
  *   sortMode: 'raw' | 'identifier' | 'enumLabel' | 'booleanLabel',
