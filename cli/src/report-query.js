@@ -16,7 +16,7 @@
 import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { applyPlaceholders } from './report-sql.js';
-import { buildAccountReportTree, buildChartAccountTree, parseExpandedNodeIds, buildPeriodAccountTree, buildPeriodCell, addVariation, accountSignMultiplier, cleanAmount, resultSplit, resultFields, balanceFields, hasResult } from './report-grouping.js';
+import { buildAccountReportTree, buildChartAccountTree, parseExpandedNodeIds, buildPeriodAccountTree, buildPeriodCell, addVariation, accountSignMultiplier, cleanAmount, resultSplit, resultFields, balanceFields, unmappedAccounts, hasResult } from './report-grouping.js';
 import { buildGroupsQueryAnswer } from './report-groups.js';
 import { assertNoPeriodsToken, buildPeriodValues, comparedPeriodsFor, substitutePeriods, hasPeriods, hullParams, SCREEN_MAX_BUCKETS } from './report-periods.js';
 import { withReportClient, acquireTenantSlot, isStatementTimeout, ReportTimeoutError, ReportCancelledError } from './report-db.js';
@@ -206,7 +206,7 @@ export function buildQueryResponse(contract, params, { rows, openingRows, operan
       comparedPeriods: comparedPeriodsFor(params.columns || 'total'),
       listRoots: contract.listReportRoots === true,
     });
-    return { kind: 'tree', rows: tree, ...balanceFields(contract, tree, { periods: true }), periods: periodSpec.periods.map(publicPeriod), hiddenCount: periodSpec.hiddenCount };
+    return { kind: 'tree', rows: tree, ...balanceFields(contract, tree, { periods: true, unmapped: unmappedAccounts(rows, periodRows) }), periods: periodSpec.periods.map(publicPeriod), hiddenCount: periodSpec.hiddenCount };
   }
   if (contract.sql.operandsQuery !== undefined) {
     const tree = buildAccountReportTree(rows, operandRows, {

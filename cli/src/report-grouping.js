@@ -336,14 +336,32 @@ export function buildBalanceBlock(rows, pick = (r) => r.amount) {
 }
 
 /**
+ * ETP-6722 (CP-07): the accounts with a balance that the sheet cannot place: in no node of the report tree and not a
+ * P&L account (type R/E rolls into the income-summary row). Their balance is exactly what an unbalanced sheet is missing.
+ * Reads the range bucket (`idx` 0) of the period rows, which carry `account_value` / `account_name` / `account_type`.
+ * Raw debit - credit, ordered by account value. Structural: names no report.
+ */
+export function unmappedAccounts(nodeRows, periodRows) {
+  const inTree = new Set((nodeRows || []).map((n) => n.node_id));
+  return (periodRows || [])
+    .filter((r) => Number(r.idx) === 0 && r.account_id && !inTree.has(r.account_id) && !['R', 'E'].includes(r.account_type))
+    .map((r) => ({ value: r.account_value || '', name: r.account_name || '', amount: cleanAmount(Number(r.own_amt) || 0) }))
+    .filter((a) => a.amount !== 0)
+    .sort((a, b) => a.value.localeCompare(b.value));
+}
+
+/**
  * ETP-6083: `{ balance, balanceRef }` for a tree answer, only for a contract with `balanceCheck: true`
  * (`{}` otherwise). A period tree reads bucket 0: `balance` = current, `balanceRef` = `{ sly, prev }`;
  * a plain tree's `balanceRef` is the comparison period's, present only with a comparison.
  */
-export function balanceFields(contract, rows, { periods = false, compare = false } = {}) {
+export function balanceFields(contract, rows, { periods = false, compare = false, unmapped = [] } = {}) {
   if (!contract?.balanceCheck) return {};
   if (periods) {
-    return { balance: buildBalanceBlock(rows, (r) => r.cells[0].amount),
+    const balance = buildBalanceBlock(rows, (r) => r.cells[0].amount);
+    // ETP-6722: an unbalanced sheet names what it is missing (`unmapped`, see unmappedAccounts).
+    if (balance && !balance.balanced && unmapped.length) balance.unmapped = unmapped;
+    return { balance,
       balanceRef: { sly: buildBalanceBlock(rows, (r) => r.cells[0].sly.amount), prev: buildBalanceBlock(rows, (r) => r.cells[0].prev.amount) } };
   }
   return { balance: buildBalanceBlock(rows), ...(compare ? { balanceRef: buildBalanceBlock(rows, (r) => r.amount_ref) } : {}) };
