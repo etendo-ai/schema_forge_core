@@ -35,6 +35,7 @@ import { resolveReportSession, reportAuthErrorBody, assertReportOrgAccess, asser
 import { handleReportQuery, runReportSql, isChartTreeRender, isGroupsTreeRender, reportAccessId, invalidDateParam } from '../../cli/src/report-query.js';
 import { buildRenderGroupsTree, groupsTemplateFile } from '../../cli/src/report-groups.js';
 import { getSharedPool, withReportClient, closeSharedPool, abortOnClose, getRenderStatementTimeoutMs, ReportTimeoutError } from '../../cli/src/report-db.js';
+import { reportUpstreamError, reportUpstreamErrorBody } from '../../cli/src/report-upstream.js';
 import { buildPeriodMeta, normalizeCompareMode, maxPeriodBucketsFor } from '../../cli/src/report-periods.js';
 
 const _require = createRequire(import.meta.url);
@@ -174,7 +175,7 @@ async function fetchReportData(reportId, { limit, session, params = {}, locale, 
     });
     if (!neoRes.ok) {
       const text = await neoRes.text().catch(() => '');
-      throw new Error(`Report data request failed (${neoRes.status}): ${text.slice(0, 200)}`);
+      throw reportUpstreamError(neoRes.status, text);
     }
     const data = await neoRes.json();
     let rows = extractRowsFromData(data, contract, limit);
@@ -458,7 +459,12 @@ async function queryReport(queryMatch, req, res) {
 function respondRenderError(res, e) {
   if (e?.name === 'ReportPeriodsError') json(res, e.status, { error: e.message, code: e.code });
   else if (e instanceof ReportTimeoutError) json(res, 504, { error: 'REPORT_TIMEOUT', code: 'REPORT_TIMEOUT' });
-  else json(res, 500, { error: e.message });
+  else if (e?.name === 'ReportUpstreamError') {
+    // ETP-6661: NEO's 4xx refusal keeps its status and body; 401/5xx become 502.
+    // follow-up: Dev report plugin parity for NEO client errors
+    const { status, body } = reportUpstreamErrorBody(e);
+    json(res, status, body);
+  } else json(res, 500, { error: e.message });
 }
 
 /**
