@@ -24,7 +24,16 @@ const DialogOverlay = React.forwardRef(({ className, ...props }, ref) => (
 ))
 DialogOverlay.displayName = DialogPrimitive.Overlay.displayName
 
-const DialogContent = React.forwardRef(({ className, children, ...props }, ref) => {
+/**
+ * Modal content panel.
+ *
+ * @param {object}  props
+ * @param {boolean} [props.hideClose=false] When true the built-in corner close button is not
+ *   rendered at all. Use it for pop-ups that draw their own close control (for example a
+ *   `PopupButton variant="close"`). Esc and outside-click still close the dialog, and the
+ *   title/description accessibility requirements are unchanged.
+ */
+const DialogContent = React.forwardRef(({ className, children, hideClose = false, ...props }, ref) => {
   const ui = useUI()
   // Without a dictionary useUI echoes the key: keep the historical English label then (callers and tests rely on it).
   const translated = ui("close")
@@ -40,12 +49,14 @@ const DialogContent = React.forwardRef(({ className, children, ...props }, ref) 
       )}
       {...props}>
       {children}
+      {!hideClose && (
       <DialogPrimitive.Close
         aria-label={closeLabel}
         className="absolute right-4 top-4 rounded-sm opacity-70 ring-offset-background transition-opacity hover:opacity-100 focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2 disabled:pointer-events-none data-[state=open]:bg-accent data-[state=open]:text-muted-foreground">
         <XIcon className="h-4 w-4" aria-hidden="true" data-testid="X__6a5928" />
         <span className="sr-only">{closeLabel}</span>
       </DialogPrimitive.Close>
+      )}
     </DialogPrimitive.Content>
   </DialogPortal>
   )
