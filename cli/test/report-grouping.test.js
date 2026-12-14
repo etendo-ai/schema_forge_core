@@ -21,6 +21,7 @@ import {
   selectPeriodMode,
   buildBalanceBlock,
   balanceFields,
+  unmappedAccounts,
   cleanAmount,
   TRIAL_BALANCE_AMOUNT_FIELDS,
   buildChartAccountTree,
@@ -1480,6 +1481,72 @@ describe('Balance Sheet: result split and balance block (ETP-6083)', () => {
     assert.equal(f.balance.balanced, true);
     assert.equal(f.balanceRef.sly.balanced, true);
     assert.deepEqual(f.balanceRef.prev, { balanced: false, activo: 500, pnPasivo: 400, diff: 100 });
+  });
+});
+
+describe('unmappedAccounts / balanceFields unmapped (ETP-6722 CP-07)', () => {
+  const NODES = [{ node_id: 'cash' }, { node_id: 'cap' }];
+  const acct = (id, value, own, extra = {}) => ({ account_id: id, account_value: value, account_name: `N ${value}`, account_type: 'A', idx: 0, own_amt: own, ...extra });
+
+  describe('unmappedAccounts', () => {
+    it('keeps only range-bucket accounts outside the tree, not R/E, with a balance, sorted by value', () => {
+      const rows = [
+        acct('cash', '570', 1000), // in the tree
+        acct('z', '900', 50),
+        acct('a', '120', -200),
+        acct('pnl', '700', -999, { account_type: 'R' }), // P&L: rolls into the income-summary row
+        acct('exp', '600', 30, { account_type: 'E' }),
+        acct('b', '130', 10, { idx: 1 }), // another bucket
+        acct('zero', '140', 0),
+        acct('negzero', '150', -0), // a negative zero is no balance either
+        { account_value: '160', idx: 0, own_amt: 5 }, // no account_id
+      ];
+      assert.deepEqual(unmappedAccounts(NODES, rows), [
+        { value: '120', name: 'N 120', amount: -200 },
+        { value: '900', name: 'N 900', amount: 50 },
+      ]);
+    });
+
+    it('is empty without rows and tolerates missing inputs and missing names', () => {
+      assert.deepEqual(unmappedAccounts(NODES, []), []);
+      assert.deepEqual(unmappedAccounts(undefined, undefined), []);
+      assert.deepEqual(unmappedAccounts([], [{ account_id: 'q', idx: 0, own_amt: 7, account_type: 'A' }]), [{ value: '', name: '', amount: 7 }]);
+    });
+  });
+
+  describe('balanceFields with periods and unmapped', () => {
+    const periodRows = (cashAmt, capAmt) => [
+      { account_id: 'cash', idx: 0, own_amt: cashAmt, own_amt_sly: cashAmt, own_amt_prev: cashAmt },
+      { account_id: 'cap', idx: 0, own_amt: capAmt, own_amt_sly: capAmt, own_amt_prev: capAmt },
+    ];
+    const SHEET_NODES = [
+      { node_id: 'RA', parent_id: null, sort_path: '0', group_name: 'Activo', value: 'RA', name: 'RA', elementlevel: 'E', isalwaysshown: 'N', accountsign: 'D', own_amt: 0, own_amt_ref: 0, issummary: 'Y' },
+      { node_id: 'cash', parent_id: 'RA', sort_path: '0.1', group_name: 'Activo', value: 'cash', name: 'cash', elementlevel: 'C', isalwaysshown: 'N', accountsign: 'D', own_amt: 0, own_amt_ref: 0, issummary: 'N' },
+      { node_id: 'RP', parent_id: null, sort_path: '1', group_name: 'PN', value: 'RP', name: 'RP', elementlevel: 'E', isalwaysshown: 'N', accountsign: 'C', own_amt: 0, own_amt_ref: 0, issummary: 'Y' },
+      { node_id: 'cap', parent_id: 'RP', sort_path: '1.1', group_name: 'PN', value: 'cap', name: 'cap', elementlevel: 'C', isalwaysshown: 'N', accountsign: 'C', own_amt: 0, own_amt_ref: 0, issummary: 'N' },
+    ];
+    const tree = (cash, cap) => buildPeriodAccountTree(SHEET_NODES, [], periodRows(cash, cap), { periods: [{ idx: 0 }] });
+    const UNMAPPED = [{ value: '120', name: 'N 120', amount: -200 }];
+    const contract = { balanceCheck: true };
+
+    it('an unbalanced sheet carries the list in balance.unmapped', () => {
+      const f = balanceFields(contract, tree(1000, -800), { periods: true, unmapped: UNMAPPED });
+      assert.equal(f.balance.balanced, false);
+      assert.deepEqual(f.balance.unmapped, UNMAPPED);
+    });
+
+    it('a balanced sheet, or an empty list, leaves balance without the key', () => {
+      assert.ok(!('unmapped' in balanceFields(contract, tree(1000, -1000), { periods: true, unmapped: UNMAPPED }).balance));
+      assert.ok(!('unmapped' in balanceFields(contract, tree(1000, -800), { periods: true, unmapped: [] }).balance));
+      assert.ok(!('unmapped' in balanceFields(contract, tree(1000, -800), { periods: true }).balance));
+    });
+
+    it('the non-period path ignores unmapped', () => {
+      const plain = buildAccountReportTree(SHEET_NODES.map((r) => (r.node_id === 'cash' ? { ...r, own_amt: 1000 } : r.node_id === 'cap' ? { ...r, own_amt: -800 } : r)), [], {});
+      const f = balanceFields(contract, plain, { unmapped: UNMAPPED });
+      assert.equal(f.balance.balanced, false);
+      assert.ok(!('unmapped' in f.balance));
+    });
   });
 });
 
