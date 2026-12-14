@@ -54,8 +54,12 @@ const Checkbox = forwardRef(function Checkbox(
           'group-hover:bg-muted group-hover:border-icon-secondary',
         ],
         !isActive && disabled && 'bg-muted text-text-disabled',
+        // The check/dash glyphs paint with currentColor, so the text colour set
+        // here is what makes the mark visible: white on primary when enabled,
+        // the muted disabled foreground on the grey box when disabled (a
+        // hard-coded white mark vanished on bg-muted — ETP-6284).
         isActive && !disabled && [
-          'bg-primary border-primary',
+          'bg-primary border-primary text-primary-foreground',
         ],
         isActive && disabled && 'bg-muted text-text-disabled',
       )}>
@@ -63,7 +67,7 @@ const Checkbox = forwardRef(function Checkbox(
           <svg width="8" height="6" viewBox="-0.5 -0.5 8 6" fill="none">
             <path
               d="M0.5 2.5 L2.5 4.5 L6.5 0.5"
-              stroke="white"
+              stroke="currentColor"
               strokeWidth="1.5"
               strokeLinecap="round"
               strokeLinejoin="round"
@@ -71,7 +75,7 @@ const Checkbox = forwardRef(function Checkbox(
           </svg>
         )}
         {indeterminate && (
-          <div className="w-2 h-[2px] bg-white rounded-sm" />
+          <div className="w-2 h-[2px] bg-current rounded-sm" />
         )}
       </div>
       {children}

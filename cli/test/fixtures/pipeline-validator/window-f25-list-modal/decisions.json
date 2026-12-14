@@ -1,0 +1,8 @@
+{
+  "version": "v2",
+  "window": {
+    "layoutType": "list-modal",
+    "customFields": true
+  },
+  "entities": {}
+}

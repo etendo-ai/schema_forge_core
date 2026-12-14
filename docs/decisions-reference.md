@@ -90,6 +90,7 @@ This is not a decisions.json opt-in; it applies automatically to every generated
 | `detailEntity` | string \| null | Auto-inferred | Entity name or `null` | Explicitly sets which entity is the detail/lines tab. When omitted, the generator picks the first non-primary entity automatically. Set to `null` to create a header-only page (no detail tab). Set to a specific entity name to override the auto-inference. |
 | `relatedDocuments` | boolean | `false` | — | Enables the Related Documents footer in the detail view. Requires a hand-written `RelatedDocuments.jsx` in `artifacts/{window}/custom/`. The generator emits the import and `customTabs` prop automatically. |
 | `attachments` | boolean \| object | `true` | See below | Adds an "Attachments" tab to the detail view. Auto-enabled on every window with `layoutType: "default"`. Set to `false` to opt out; pass an object to tune client-side limits. See the Attachments subsection below. |
+| `customFields` | boolean \| object | `false` | See below | **(ETP-6590)** Adds a "Custom fields" tab to the detail view. **Off by default on every layout** — only an explicit `true` or an options object turns it on. See the Custom fields subsection below. |
 | `notesField` | string | `null` | Any entity field name | Field to display as a notes/description panel in the detail view footer (e.g., `"description"`). Rendered as an expandable text input. |
 | `detailVisibleWhenCapability` | string | `null` | A capability key, e.g. `"showAccountingFields"` | **(ETP-5648)** Gates the WHOLE detail (lines) tab of `detailEntity` behind a capability from the `SFWindowAccessMap` `capabilities` map. When it resolves `false` for the current role, DetailView treats the window as having no detail entity: no tab, no children fetch, no `evaluate-display`, no line callouts (`gateDetailTab` in `detailViewHelpers.jsx`). Opt-in — absent means always visible. The server enforces the same rule on its own (`NeoAccountingAccessPolicy`, `com.etendoerp.go/docs/neo-headless.md` §7 item 4b); this flag only keeps the UI from showing an empty tab and firing requests that would be refused. Used by `product-category` and `business-partner-category`, whose detail entity is their accounting tab. |
 | `documentPreview` | object | `null` | `{ titlePrefix: string }` | Enables the document preview button in the detail header. `titlePrefix` is shown in the preview drawer title (e.g., `"Order"`, `"Invoice"`). |
@@ -238,6 +239,43 @@ Adds a generic "Attachments" tab to the detail view, sitting alongside the stand
 | `allowedMimeTypes` | string[] | `undefined` (any) | MIME-type allow-list applied client-side. Supports wildcards like `"image/*"`, `"application/*"`. When omitted, every MIME type is accepted. |
 
 **Note:** the frontend resolves the target `tableName` from `frontendContract.entities.header.tableName` automatically — you do **not** configure it in `decisions.json`. The tab does a lazy fetch on activation (no request until the user opens it). Backend storage uses the standard Etendo `AttachImplementationManager` and the `C_FILE` table.
+
+### Custom fields (`window.customFields`)
+
+**(ETP-6590)** Adds a generic "Custom fields" tab to the detail view, next to Attachments. Unlike `attachments`, it is **off by default on every layout**: no window gets the tab unless its `decisions.json` turns it on. There is no list of windows in the generator — the opt-in lives only here.
+
+**Short form:**
+```json
+{ "window": { "customFields": true } }
+```
+
+**Extended form** (options object — any object without `enabled: false` turns the tab on):
+```json
+{ "window": { "customFields": { "tabOrder": 50 } } }
+```
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `enabled` | boolean | `true` (inside an object) | Master toggle. `{ "enabled": false }` has the same effect as `customFields: false` or omitting the key. |
+| `tabOrder` | number | _absent_ | Position in the sorted detail tab strip (see `detailTabOrder`). Emitted on the tab item and stripped from the forwarded `config`. Ignored under `customTabsAfterBottom` (validator rule F22). |
+
+Any other key is forwarded verbatim to the component as `config`.
+
+**What the generator emits** when enabled — the import `import { CustomFieldsTab } from '@/components/custom-fields';` and this `customTabs` item:
+
+```js
+{ key: 'customFields', labelKey: 'customFields', Component: CustomFieldsTab, placement: 'tab',
+  visibleWhenCapability: 'customFields', /* tabOrder, when declared */
+  props: { spec: '<spec name>', tableName: '<header tableName>', config: { /* options minus tabOrder */ } } }
+```
+
+- `spec` is the window's spec name (`apiPrediction.specName`) and `tableName` comes from `frontendContract.entities.<header>.tableName` — neither is configured in `decisions.json`. The record id reaches the component through the same channel DetailView uses for every custom tab (as with `AttachmentsTab`).
+- **Fail-closed capability gate:** `visibleWhenCapability: 'customFields'` makes DetailView show the tab only when `capabilities.customFields === true`, as served by `SFWindowAccessMap` (the backend evaluates the per-account `custom-fields` feature flag; the browser never does). Capabilities not loaded yet, or a map without the key, hide the tab, and a hidden tab is dropped before render, so its component never mounts and never calls the backend. Generating the tab is therefore safe for every tenant: `decisions.json` decides *where* the tab can exist, the capability decides *who* sees it.
+- **No `tableName` → no tab:** if the header entity has no `tableName` in the contract, the generator disables the tab and logs a `console.warn`, exactly like `attachments`.
+- **Layout gate:** the tab lives in the DetailView, so it is generated on every layout that renders one. `layoutType: "list-modal"` has no detail view; enabling `customFields` there is flagged by validator rule **F25** (`docs/pipeline-validator-reference.md`).
+- **A window must also be accepted by the backend.** `com.etendoerp.go` keeps the allowlist of windows that take custom fields (`CustomFieldTargets`, with each window's lock rule — `docs/product-attributes.md` there). Opting a window in here that the backend does not accept generates a tab whose record read answers 400 `custom_fields_window_not_allowed`, so the tab shows a load error instead of hiding; opting out a window the backend accepts leaves its values reachable only through the API.
+
+The runtime behaviour of the tab (self-hiding, hidden on a new record, server-decided read-only, save/discard, known limitations) belongs to the component, which lives in the functional repo (`etendo_schema_forge`, `tools/app-shell/src/components/custom-fields/CustomFieldsTab.jsx`); it is documented in that repo's `docs/decisions-reference.md` → *Custom fields*.
 
 ### Custom Panel Tabs (`window.customPanelTabs`)
 

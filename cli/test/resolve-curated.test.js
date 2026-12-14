@@ -289,6 +289,23 @@ describe('resolveCurated — window.showDetailFooterTotals passthrough', () => {
   });
 });
 
+describe('resolveCurated — window.customFields passthrough (ETP-6590)', () => {
+  const schemaRaw = { window: { id: '900', name: 'Item' }, entities: [] };
+
+  for (const value of [true, false, { enabled: false }, { tabOrder: 3 }]) {
+    it(`passes ${JSON.stringify(value)} through to the curated window object`, async () => {
+      const decisions = { window: { customFields: value } };
+      const { schema } = await resolveCurated(schemaRaw, { rules: [] }, decisions);
+      assert.deepStrictEqual(schema.window.customFields, value);
+    });
+  }
+
+  it('does not add customFields when not declared', async () => {
+    const { schema } = await resolveCurated(schemaRaw, { rules: [] }, { window: {} });
+    assert.equal(Object.hasOwn(schema.window, 'customFields'), false);
+  });
+});
+
 describe('resolveCurated — agentPrompt passthrough (ETP-4252)', () => {
   const schemaRaw = {
     window: { id: '700', name: 'Purchase Order' },
