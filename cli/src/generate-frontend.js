@@ -2044,7 +2044,9 @@ function buildEntryFieldLine(f, i, firstSearchIdx) {
   // Selector exclusion: hide the option equal to the current value of another field
   // on the same add-line row (e.g. newStorageBin can't equal storageBin).
   const excludeValueOfPart = f.excludeValueOf ? `, excludeValueOf: '${String(f.excludeValueOf).replace(/'/g, "\\'")}'` : '';
-  return `    { key: '${f.name}', column: '${f.column}', type: '${type}'${requiredPart}${lookupPart}${labelPart}${labelsDictPart}${clearsFieldPart}${skipDefaultPart}${referencePart}${inputModePart}${dependsOnPart}${defaultValuePart}${forceCalloutFieldsPart}${lookupDrawerPart}${lookupTitlePart}${onSelectMappingsPart}${displayFromCatalogPart}${minEntryPart}${maxEntryPart}${excludeValueOfPart}${minDateEntryPart} },`;
+  // ETP-4557 — same length cap as the form; without it the add-row validates differently.
+  const maxLengthEntryPart = buildFormMaxLengthPart(type, f);
+  return `    { key: '${f.name}', column: '${f.column}', type: '${type}'${requiredPart}${lookupPart}${labelPart}${labelsDictPart}${clearsFieldPart}${skipDefaultPart}${referencePart}${inputModePart}${dependsOnPart}${defaultValuePart}${forceCalloutFieldsPart}${lookupDrawerPart}${lookupTitlePart}${onSelectMappingsPart}${displayFromCatalogPart}${minEntryPart}${maxEntryPart}${excludeValueOfPart}${minDateEntryPart}${maxLengthEntryPart} },`;
 }
 
 export function resolveSecondaryTabDefs(secondaryTabsDecl, contract, headerEntity, detailEntity, headerColumnMap, headerBooleanFields) {
@@ -2126,7 +2128,9 @@ export function resolveSecondaryTabDefs(secondaryTabsDecl, contract, headerEntit
         // Declarative selector exclusion declared in secondaryTabs.<tab>.addLineFieldExclusions.
         const excludeValueOf = cfg.addLineFieldExclusions?.[fk];
         const excludeValueOfPart = excludeValueOf ? `, excludeValueOf: '${String(excludeValueOf).replace(/'/g, "\\'")}'` : '';
-        return `          { key: '${fk}', column: '${f.column}', type: '${type}'${requiredPart}${labelPart}${labelsDictPart}${clearsFieldPart}${referencePart}${inputModePart}${defaultValuePart}${optionsPart}${lookupDrawerPart}${lookupTitlePart}${onSelectMappingsPart}${displayFromCatalogPart}${excludeValueOfPart} }`;
+        // ETP-4557 — same constraints as the form field, so the add-row validates alike.
+        const constraintParts = optProp('min', f.min) + buildFormMaxLengthPart(type, f);
+        return `          { key: '${fk}', column: '${f.column}', type: '${type}'${requiredPart}${labelPart}${labelsDictPart}${clearsFieldPart}${referencePart}${inputModePart}${defaultValuePart}${optionsPart}${lookupDrawerPart}${lookupTitlePart}${onSelectMappingsPart}${displayFromCatalogPart}${excludeValueOfPart}${constraintParts} }`;
       }).filter(Boolean);
       // Tab-level readOnlyLogic compiled with the same translator as field-level readOnlyLogic.
       const readOnlyLogicJs = cfg.readOnlyLogic
