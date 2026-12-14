@@ -40,7 +40,8 @@
  *     // rest of the filter (e.g. custom fields, sent as their own param through
  *     // `toQueryParams`). AdvancedFilterBuilder leaves it out of the field picker
  *     // while the draft joins rows with OR (except on a row already holding it),
- *     // disables OR while a row holds it, and shows `advancedFilterAndOnlyHint`.
+ *     // disables OR while a row holds it (the disabled option explains why with
+ *     // the same text), and shows `advancedFilterAndOnlyHint`.
  *
  *   // Sort config
  *   sortMode: 'raw' | 'identifier' | 'enumLabel' | 'booleanLabel',

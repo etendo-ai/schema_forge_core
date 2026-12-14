@@ -539,7 +539,16 @@ export function AdvancedFilterBuilder({
                     </SelectTrigger>
                     <SelectContent data-testid="SelectContent__4eedf1">
                       <SelectItem value="and" data-testid="SelectItem__4eedf1">{ui('advancedFilterAnd')}</SelectItem>
-                      <SelectItem value="or" disabled={draftHoldsAndOnly} data-testid="SelectItem__4eedf1">{ui('advancedFilterOr')}</SelectItem>
+                      {/* ETP-6591 — a disabled item has no pointer events, so the title sits on a
+                          wrapper; the line below says the same for keyboard and touch users. */}
+                      <span title={draftHoldsAndOnly ? ui('advancedFilterAndOnlyHint') : undefined}>
+                        <SelectItem value="or" disabled={draftHoldsAndOnly} data-testid="SelectItem__4eedf1">{ui('advancedFilterOr')}</SelectItem>
+                      </span>
+                      {draftHoldsAndOnly && (
+                        <div className="max-w-[16rem] px-2 py-1 text-xs text-muted-foreground" data-testid="advanced-filter-or-disabled-hint">
+                          {ui('advancedFilterAndOnlyHint')}
+                        </div>
+                      )}
                     </SelectContent>
                   </Select>
                 )}
