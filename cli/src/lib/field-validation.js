@@ -91,6 +91,11 @@ export function projectValidation(validation) {
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
+// The AD column length (`fieldlength`) bounds the characters a person types, so it only
+// describes text controls. On a foreign key (22/32-char ids), boolean, date or numeric field it is
+// a storage detail and would reject valid values (ETP-4557); only an explicit decision applies there.
+const TEXT_FIELD_TYPES = new Set(['string', 'text', 'textarea']);
+
 /**
  * Build the canonical validation object for a field, merging raw DB metadata with
  * explicit decisions (decision wins). Returns undefined when no constraint applies.
@@ -99,8 +104,9 @@ export function projectValidation(validation) {
  * @param {object} params.raw       Raw field metadata (extract-fields output): maxLength, valueMin, valueMax.
  * @param {object} params.decision  decisions.json field entry: min, max, minLength, maxLength, format, enum, allowedSchemes.
  * @param {boolean} params.required Resolved required flag (mirrored only when true).
+ * @param {string} [params.type]    Resolved field type; the raw column length only applies to text types (omitted = legacy, applies).
  */
-export function buildFieldValidation({ raw = {}, decision = {}, required = false } = {}) {
+export function buildFieldValidation({ raw = {}, decision = {}, required = false, type } = {}) {
   const v = {};
 
   // required — mirror only when true (never emit `required: false`).
@@ -111,7 +117,8 @@ export function buildFieldValidation({ raw = {}, decision = {}, required = false
   if (minLength !== undefined) v.minLength = minLength;
 
   // maxLength — explicit decision wins over raw fieldlength; `false` disables it.
-  const maxLength = resolveNumeric(decision.maxLength, raw.maxLength);
+  const rawMaxLength = type === undefined || TEXT_FIELD_TYPES.has(type) ? raw.maxLength : undefined;
+  const maxLength = resolveNumeric(decision.maxLength, rawMaxLength);
   if (maxLength !== undefined) v.maxLength = maxLength;
 
   // minimum — explicit decision `min` wins over raw valueMin (zero is valid);
