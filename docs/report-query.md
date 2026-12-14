@@ -29,9 +29,13 @@ Errors are `{ error, code }`:
 | 400 | `QUERY_NOT_SUPPORTED`, `INVALID_LIMIT`, `SPLIT_NOT_SUPPORTED` | bad request for this report |
 | 400 | `INVALID_PERIODS`, `PERIOD_RANGE_TOO_LONG` | a bad `periods` value (ETP-6239); `/render` answers the same `{ error, code }` |
 | 400 | `INVALID_DATE`, `FUTURE_DATE` | a declared `type: 'date'` parameter is not a real `yyyy-MM-dd` day, or a `noFuture: true` one is after tomorrow (ETP-6417); `/render` answers the same `{ error, code }` |
+| 400, 403, 404, 409, 422 … | NEO's own `code`/`error` (e.g. `organization_not_resolved`), else `REPORT_DATA_REJECTED` | `/render` of a `source: 'neo'` report: NEO refused the data request; its status and JSON body (`error`, `detail`, `hint`) are passed through (ETP-6661) |
+| 502 | `REPORT_DATA_UPSTREAM_FAILED` | `/render` of a `source: 'neo'` report: NEO answered 5xx, or 401 (the server's own credential to NEO, not the user's session) |
 | 504 | `REPORT_TIMEOUT` | the query ran past the statement timeout (ETP-6146); the UI shows a translated message |
 | 499 | `REPORT_CANCELLED` | the client disconnected; the SQL was cancelled (nobody reads this answer) |
 | 500 | `QUERY_FAILED` | logged server-side; the SQL and the DB message never reach the client |
+
+The dev plugin's render does not map NEO errors this way yet (it still answers 500); see follow-up: Dev report plugin parity for NEO client errors.
 
 ## One SQL runner
 

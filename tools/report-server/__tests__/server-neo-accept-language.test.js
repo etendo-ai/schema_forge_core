@@ -33,6 +33,7 @@ import { describe, it } from 'node:test';
 import { strict as assert } from 'node:assert';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { reportUpstreamError } from '../../../cli/src/report-upstream.js';
 
 const SERVER_SRC = readFileSync(fileURLToPath(new URL('../server.js', import.meta.url)), 'utf8');
 
@@ -56,7 +57,7 @@ async function fetchNeoReportData(contract, { session, params = {}, locale } = {
   });
   if (!neoRes.ok) {
     const text = await neoRes.text().catch(() => '');
-    throw new Error(`Report data request failed (${neoRes.status}): ${text.slice(0, 200)}`);
+    throw reportUpstreamError(neoRes.status, text);
   }
   return neoRes.json();
 }
@@ -144,7 +145,37 @@ describe('report-server NEO fetch — Accept-Language (ETP-5013)', () => {
     });
   });
 
+  describe('refused NEO request (ETP-6661)', () => {
+    const refusing = (status, text) => async () => ({ ok: false, status, text: async () => text });
+
+    it('keeps the status and the JSON body of a 400', async () => {
+      const text = JSON.stringify({ error: 'organization_not_resolved' });
+      await assert.rejects(
+        fetchNeoReportData(CONTRACT, { session: TEST_SESSION }, refusing(400, text)),
+        (e) => e.name === 'ReportUpstreamError' && e.status === 400 && e.body.error === 'organization_not_resolved');
+    });
+
+    it('leaves body null when NEO answers non-JSON', async () => {
+      await assert.rejects(
+        fetchNeoReportData(CONTRACT, { session: TEST_SESSION }, refusing(502, '<html>bad gateway</html>')),
+        (e) => e.status === 502 && e.body === null);
+    });
+  });
+
   describe('server.js source', () => {
+    it('throws the typed upstream error from the NEO branch, not a plain Error', () => {
+      assert.match(SERVER_SRC, /throw reportUpstreamError\(neoRes\.status, text\)/);
+      assert.doesNotMatch(SERVER_SRC, /throw new Error\(`Report data request failed/);
+    });
+
+    it('maps ReportUpstreamError in respondRenderError after periods/timeout and before the generic 500', () => {
+      const fn = SERVER_SRC.match(/function respondRenderError\([\s\S]*?\n\}\n/)[0];
+      const at = (needle) => fn.indexOf(needle);
+      assert.ok(at("'ReportPeriodsError'") >= 0 && at('ReportTimeoutError') >= 0);
+      assert.ok(at("'ReportUpstreamError'") > at('ReportTimeoutError'));
+      assert.ok(at("'ReportUpstreamError'") < at('json(res, 500'));
+    });
+
     it('builds the header with a conditional spread, never an unconditional key', () => {
       assert.match(SERVER_SRC, /\.\.\.\(locale \? \{ 'Accept-Language': locale \} : \{\}\)/);
       assert.doesNotMatch(SERVER_SRC, /^\s*'Accept-Language':\s*locale,\s*$/m,
