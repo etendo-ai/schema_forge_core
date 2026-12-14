@@ -6,23 +6,25 @@
  */
 export const PHONE_MAX_LENGTH = 15;
 const PHONE_RE = /^[\d+()\-.]+$/;
-const FLOAT_LIKE_RE = /^\d+(\.\d+)?(e\+?\d+)?$/i;
+// Only the text a float leaves behind: a single ".0" or an exponent. Any other dotted text
+// ("600.000", "600.00") was typed that way and keeps every digit.
+const FLOAT_ARTIFACT_RE = /^(\d+\.0|\d+(\.\d+)?e\+?\d+)$/i;
 
-// A numeric Excel cell arrives as a number ("653120012", 6.5312e8) or a float-like string
-// ("653120012.0"): turn it back into the integer digits, with no ".0" or exponent.
+// A number (6.5312e8) or the text of a float ("653120012.0", "6.53120012E+8") turned back
+// into integer digits. parseXlsx already renders numeric cells as plain digits.
 function integerString(value) {
   const n = typeof value === 'number' ? value : Number(value);
   if (!Number.isFinite(n) || !Number.isInteger(n)) return null;
   return BigInt(n).toString();
 }
 
-/** Phone cell as the backend accepts it: whitespace removed, numeric/float-like cells as plain integer digits. */
+/** Phone cell as the backend accepts it: whitespace removed, numbers and float artifacts as plain integer digits. */
 export function normalizePhone(value) {
   if (value == null) return value;
   // `\s` already covers NBSP (U+00A0) and U+FEFF.
   const s = String(value).replace(/\s+/g, '');
   // Plain digit strings are left alone so leading zeros survive ("0034...").
-  if (typeof value === 'number' || (FLOAT_LIKE_RE.test(s) && /[.e]/i.test(s))) {
+  if (typeof value === 'number' || FLOAT_ARTIFACT_RE.test(s)) {
     return integerString(typeof value === 'number' ? value : s) ?? s;
   }
   return s;

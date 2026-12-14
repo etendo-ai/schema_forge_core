@@ -681,7 +681,7 @@ function buildCuratedField(rawField, fieldDecision, discardPatterns) {
 
   // ETP-4555 — canonical declarative validation object (raw DB constraints merged
   // with explicit decisions; decision wins). Additive to the flat min/max above.
-  const validation = buildFieldValidation({ raw: rawField, decision: fieldDecision, required: field.required });
+  const validation = buildFieldValidation({ raw: rawField, decision: fieldDecision, required: field.required, type: field.type });
   if (validation) field.validation = validation;
 
   return field;
