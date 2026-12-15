@@ -43,7 +43,7 @@ pipeline {
         FAILED              = 'FAILED'
         UNSTABLE            = 'UNSTABLE'
 
-        SONAR_SERVER        = "https://sonar.etendo.cloud"
+        SONAR_SERVER        = "https://sonar1.etendo.cloud"
         SONAR_TOKEN         = credentials('sonar-token-access')
 
         TRUE                = 'true'
