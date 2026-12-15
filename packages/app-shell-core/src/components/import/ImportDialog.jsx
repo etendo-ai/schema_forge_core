@@ -21,6 +21,8 @@ import { buildOperations } from '../../lib/import/buildOperations.js';
 import { runImport, sendRow, SEND_STATUS } from '../../lib/import/importEngine.js';
 import { buildTemplateCsv, resolveTemplateHeaders } from '../../lib/import/buildTemplateCsv.js';
 import { buildTemplateXlsx } from '../../lib/import/buildTemplateXlsx.js';
+import { CSV_BOM } from '../../lib/csv/csvSerializer.js';
+import { getStoredLocale } from '../../i18n/useLocaleState.js';
 import {
   isXlsxFileName, outputFormats, isAcceptedFileName, formatNames,
 } from '../../lib/import/importFormats.js';
@@ -90,8 +92,9 @@ function downloadBlob(blob, filename) {
   URL.revokeObjectURL(url);
 }
 
+// ETP-6719: the BOM makes Excel read the accents; the separator follows the UI locale (getStoredLocale).
 function downloadCsv(csv, filename) {
-  downloadBlob(new Blob([csv], { type: 'text/csv;charset=utf-8;' }), filename);
+  downloadBlob(new Blob([CSV_BOM + csv], { type: 'text/csv;charset=utf-8;' }), filename);
 }
 
 function renameRowKeys(row, mapping) {
@@ -940,7 +943,7 @@ export function ImportDialog({ open, onOpenChange, config, token, postBatch, sim
       downloadBlob(await buildTemplateXlsx(localizedFields, { headerFor: fieldLabelFn }), `${base}.xlsx`);
       return;
     }
-    downloadCsv(buildTemplateCsv(localizedFields, { headerFor: fieldLabelFn }), `${base}.csv`);
+    downloadCsv(buildTemplateCsv(localizedFields, { headerFor: fieldLabelFn, locale: getStoredLocale() }), `${base}.csv`);
   }, [config.spec, localizedFields, fieldLabelFn]);
 
   const handleRetryFile = useCallback(() => {
@@ -1057,7 +1060,7 @@ export function ImportDialog({ open, onOpenChange, config, token, postBatch, sim
                   onSkipEntry={handleSkipEntry}
                   onUnskipEntry={handleUnskipEntry}
                   onApplyFkValue={handleApplyFkValue}
-                  onDownloadErrors={() => downloadCsv(buildErrorsCsv(entries, headers, mapping, labels?.reviewQueue?.statusError, labels?.reviewQueue?.skippedByUser), 'import-errors.csv')}
+                  onDownloadErrors={() => downloadCsv(buildErrorsCsv(entries, headers, mapping, labels?.reviewQueue?.statusError, labels?.reviewQueue?.skippedByUser, getStoredLocale()), 'import-errors.csv')}
                   labels={labels?.reviewQueue}
                   simSearchFn={simSearchFn}
                   fieldLabelFn={fieldLabelFn}
@@ -1097,7 +1100,7 @@ export function ImportDialog({ open, onOpenChange, config, token, postBatch, sim
                   onSkipEntry={handleSkipEntry}
                   onUnskipEntry={handleUnskipEntry}
                   onApplyFkValue={handleApplyFkValue}
-                  onDownloadErrors={() => downloadCsv(buildErrorsCsv(entries, headers, mapping, labels?.reviewQueue?.statusError, labels?.reviewQueue?.skippedByUser), 'import-errors.csv')}
+                  onDownloadErrors={() => downloadCsv(buildErrorsCsv(entries, headers, mapping, labels?.reviewQueue?.statusError, labels?.reviewQueue?.skippedByUser, getStoredLocale()), 'import-errors.csv')}
                   retryLabel={labels?.reviewQueue?.retry ?? 'Retry'}
                   labels={labels?.reviewQueue}
                   simSearchFn={simSearchFn}

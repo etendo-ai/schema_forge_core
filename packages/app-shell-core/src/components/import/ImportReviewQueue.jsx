@@ -7,7 +7,7 @@ import { Popover, PopoverTrigger, PopoverContent } from '../ui/popover.jsx';
 import { Command, CommandInput, CommandList, CommandEmpty, CommandGroup, CommandItem } from '../ui/command.jsx';
 import { Dialog, DialogContent, DialogHeader, DialogFooter, DialogTitle, DialogDescription } from '../ui/dialog.jsx';
 import { ScrollPane } from '../ui/scroll-pane.jsx';
-import { csvField } from '../../lib/csv/csvSerializer.js';
+import { csvField, csvSeparator } from '../../lib/csv/csvSerializer.js';
 import { scoreModeForField } from '../../lib/import/resolveForeignKeys.js';
 
 const DEFAULT_LABELS = {
@@ -402,17 +402,19 @@ export function needsAttention(entry) {
  * @param {string} [skippedText] Reason written for a row the user skipped by hand, which is the
  *   only kind that carries no error of its own. Every other skip — an in-file duplicate, a record
  *   that already exists — records its reason as an error at skip time, and that is what is shown.
+ * @param {string} [locale] UI locale picking the separator (ETP-6719, `csvSeparator`). Omitted: ','.
  */
-export function buildErrorsCsv(entries, headers, mapping, errorHeader = 'Error', skippedText = DEFAULT_LABELS.skippedByUser) {
+export function buildErrorsCsv(entries, headers, mapping, errorHeader = 'Error', skippedText = DEFAULT_LABELS.skippedByUser, locale) {
+  const sep = csvSeparator(locale);
   const mappedHeaders = headers.filter((h) => mapping[h]);
-  const lines = [[...mappedHeaders, errorHeader].map(csvField).join(',')];
+  const lines = [[...mappedHeaders, errorHeader].map(csvField).join(sep)];
   for (const entry of entries) {
     if (!needsAttention(entry)) continue;
     const values = mappedHeaders.map((h) => entry.row[mapping[h]]);
     const errorText = entry.errors.length > 0
       ? entry.errors.map((e) => (e.target ? `${e.target}: ${e.message}` : e.message)).join(' | ')
       : skippedText;
-    lines.push([...values, errorText].map(csvField).join(','));
+    lines.push([...values, errorText].map(csvField).join(sep));
   }
   return lines.join('\n');
 }

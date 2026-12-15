@@ -66,12 +66,37 @@ export function neutralizeSpreadsheetCell(value) {
 
 /**
  * Serializes a single CSV field: neutralizes spreadsheet formula injection, then applies
- * RFC 4180 quoting (only when the value contains a comma, quote or line break).
+ * RFC 4180 quoting (only when the value contains a comma, semicolon, quote or line break, so
+ * the field is safe with either separator of `csvSeparator`).
  *
  * The order is normative: neutralize BEFORE quoting, so the apostrophe lands inside the
  * quoted field rather than outside it.
  */
 export function csvField(value) {
   const s = neutralizeSpreadsheetCell(value);
-  return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  return /[",;\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+
+/** UTF-8 byte order mark: without it Excel reads a UTF-8 CSV as ANSI and mangles every accent (ETP-6719). */
+export const CSV_BOM = '\uFEFF';
+
+/**
+ * The CSV column separator of a UI locale (ETP-6719): ';' for Spanish (es_ES, es_AR), because a
+ * Spanish Excel splits a double-clicked CSV on ';' and reads ',' as the decimal; ',' otherwise.
+ */
+export function csvSeparator(locale) {
+  return /^es/.test(String(locale ?? '')) ? ';' : ',';
+}
+
+/**
+ * A CSV number cell in a UI locale's decimal (ETP-6719): a plain number (`-57.27`, `2504.85`) is
+ * written as `-57,27` in Spanish and NOT neutralized, because the apostrophe a leading '-' would
+ * get turns the amount into text. Anything that is not a plain number goes through `csvField`.
+ * Never rounds and never groups thousands, so Excel reads the cell as a number. Twin of the
+ * report helper `csvNum` in `cli/src/report-html-helpers.js`.
+ */
+export function csvNumber(value, locale) {
+  const s = String(value ?? '');
+  if (!/^-?\d+(\.\d+)?$/.test(s)) return csvField(value);
+  return csvSeparator(locale) === ';' ? s.replace('.', ',') : s;
 }

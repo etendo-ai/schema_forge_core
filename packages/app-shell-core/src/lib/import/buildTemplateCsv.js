@@ -1,4 +1,4 @@
-import { csvField } from '../csv/csvSerializer.js';
+import { csvField, csvNumber, csvSeparator } from '../csv/csvSerializer.js';
 import { mapColumns, normalizeHeader } from './mapColumns.js';
 
 /**
@@ -116,13 +116,17 @@ export function resolveTemplateHeaders(fields, options = {}) {
  * @param {object} [options]
  * @param {(field: object) => string} [options.headerFor] Session-language header resolver.
  * @param {boolean} [options.includeExampleRow=true] Set false to get the header line alone.
+ * @param {string} [options.locale] UI locale: picks the separator and the example numbers' decimal
+ *   (ETP-6719, `csvSeparator`/`csvNumber`). Omitted: ',' and '.'.
  */
 export function buildTemplateCsv(fields, options = {}) {
-  const { includeExampleRow = true } = options;
-  const headerLine = resolveTemplateHeaders(fields, options).map(csvField).join(',');
+  const { includeExampleRow = true, locale } = options;
+  const sep = csvSeparator(locale);
+  const headerLine = resolveTemplateHeaders(fields, options).map(csvField).join(sep);
   if (!includeExampleRow || !fields.some((f) => f.example != null && f.example !== '')) {
     return headerLine;
   }
-  const exampleLine = fields.map((field) => csvField(field.example ?? '')).join(',');
+  const exampleLine = fields
+    .map((field) => (field.isNumeric ? csvNumber : csvField)(field.example ?? '', locale)).join(sep);
   return `${headerLine}\n${exampleLine}`;
 }

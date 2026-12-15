@@ -307,6 +307,8 @@ describe('buildJsreportHelpersString — behavioural parity between the emitted 
 
   const IF_COND_OPTIONS = { fn: () => 'TRUTHY', inverse: () => 'FALSY' };
 
+  const ES = { data: { root: { meta: { locale: 'es_ES' } } } };
+  const EN = { data: { root: { meta: { locale: 'en_US' } } } };
   const CASES = {
     formatDate: [
       [null], [undefined], [''], [0],
@@ -419,8 +421,21 @@ describe('buildJsreportHelpersString — behavioural parity between the emitted 
       ['＝1+1'], ['＋SUM(A1:A2)'], ['－CMD'], ['＠SUM(A1:A2)'],
       ["'=1+1"], ['-500.00'], ['Normal Value'], ['  Normal Value'],
       ['Total = 1+1'], ['texto, con coma'], ['con "comillas"'], ['line\nbreak'],
-      ['=1+1,extra'], [''], [null], [undefined], [0], [42],
+      ['=1+1,extra'], [''], [null], [undefined], [0], [42], ['a;b'], ['=a;b'],
     ],
+    // ETP-6719: the CSV separator and number cell follow meta.locale (es* -> ';' and ',' decimal).
+    csvSep: [
+      [{ data: { root: { meta: { locale: 'es_ES' } } } }], [{ data: { root: { meta: { locale: 'es_AR' } } } }],
+      [{ data: { root: { meta: { locale: 'en_US' } } } }], [{ data: { root: { meta: {} } } }],
+      [{ data: { root: {} } }], [{ data: {} }], [{}], [undefined],
+    ],
+    csvNum: [
+      [-57.27, ES], ['2504.85', ES], [3, ES], ['0', ES], [-57.27, EN], ['2504.85', EN], [3, EN],
+      ['=1+1', ES], ['-1+1', ES], ['-1+1', EN], ['a;b', ES], ['1.2.3', ES], ['1e5', EN], ['', ES], [null, ES], [undefined, EN],
+      [-57.27, undefined], ['-1+1', {}],
+    ],
+    pctRatio: [[null], [undefined], [''], ['abc'], [NaN], [Infinity], [0], [12.35], [-21.0469783271705], [91.5492957746479], ['8.95'], [100], [0.00004]],
+    sheetName: [[null], [undefined], [''], [0], ['Profit & Loss'], ['a[b]c:d*e?f/g\\h'], ['x'.repeat(40)], ['Balance de Sumas y Saldos de la compañía'], [12345]],
     // ETP-6239: period columns — label per grain and locale, the "*" of a partial bucket, the
     // range total (idx 0), a missing period; the total-last orderings; the comparison mode.
     periodLabel: [
@@ -696,5 +711,38 @@ describe('canonical round2 / numCellType / fixed2 (ETP-6084)', () => {
     for (const n of ['round2', 'numCellType', 'fixed2']) assert.equal((out.match(new RegExp(`function ${n}\\(`, 'g')) || []).length, 1, n);
     assert.match(out, /function mine\(/);
     assert.equal(evalBuiltHelpers(out, ['round2']).round2(NaN), '');
+  });
+});
+
+// ETP-6719 — csvSep / csvNum / csvField(';') behave as documented in the canonical set (parity above proves the
+// emitted string matches this live copy).
+describe('csvSep / csvNum / csvField — locale CSV (ETP-6719)', () => {
+  const { csvSep, csvNum, csvField } = createReportHelpers();
+  const opt = (locale) => ({ data: { root: { meta: { locale } } } });
+
+  it('csvSep is ";" for es_*, "," for anything else or a missing locale', () => {
+    assert.equal(csvSep(opt('es_ES')), ';');
+    assert.equal(csvSep(opt('es_AR')), ';');
+    assert.equal(csvSep(opt('en_US')), ',');
+    assert.equal(csvSep(opt(undefined)), ',');
+    assert.equal(csvSep({}), ',');
+  });
+
+  it('csvNum writes a plain number with the locale decimal, never neutralized', () => {
+    assert.equal(csvNum(-57.27, opt('es_ES')), '-57,27');
+    assert.equal(csvNum('2504.85', opt('es_ES')), '2504,85');
+    assert.equal(csvNum(-57.27, opt('en_US')), '-57.27');
+  });
+
+  it('csvNum sends a non-number through csvField and leaves null/empty empty', () => {
+    assert.equal(csvNum('=1+1', opt('es_ES')), "'=1+1");
+    assert.equal(csvNum('-1+1', opt('en_US')), "'-1+1");
+    assert.equal(csvNum('a;b', opt('es_ES')), '"a;b"');
+    assert.equal(csvNum(null, opt('es_ES')), '');
+    assert.equal(csvNum('', opt('es_ES')), '');
+  });
+
+  it('csvField quotes a value containing ";"', () => {
+    assert.equal(csvField('a;b'), '"a;b"');
   });
 });

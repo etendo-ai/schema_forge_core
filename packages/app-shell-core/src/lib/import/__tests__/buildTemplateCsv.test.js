@@ -196,3 +196,39 @@ describe('resolveTemplateHeaders — a template must never carry a duplicate hea
     );
   });
 });
+
+// ETP-6719 — the template follows the UI locale: separator and decimal of the example numbers.
+describe('buildTemplateCsv — locale (ETP-6719)', () => {
+  const fields = [
+    { target: 'name', label: 'Name', aliases: ['nombre'], example: 'Acme; SL' },
+    { target: 'price', label: 'Price', aliases: ['precio'], example: '-12.50', isNumeric: true },
+    { target: 'qty', label: 'Qty', aliases: ['cantidad'], example: 3, isNumeric: true },
+  ];
+
+  it('es_ES separates with ";" and writes a plain number with a decimal comma, never neutralized', () => {
+    assert.equal(buildTemplateCsv(fields, { locale: 'es_ES' }), 'nombre;precio;cantidad\n"Acme; SL";-12,50;3');
+  });
+
+  it('en_US and no locale keep "," and ".", and quote the text holding ";"', () => {
+    const expected = 'nombre,precio,cantidad\n"Acme; SL",-12.50,3';
+    assert.equal(buildTemplateCsv(fields, { locale: 'en_US' }), expected);
+    assert.equal(buildTemplateCsv(fields), expected);
+  });
+
+  it('a text example that merely looks like a formula is still neutralized', () => {
+    assert.equal(buildTemplateCsv([{ target: 'a', label: 'A', aliases: ['a'], example: '-1+1', isNumeric: true }], { locale: 'es_ES' }), "a\n'-1+1");
+  });
+
+  it('only an isNumeric field gets the locale decimal: a text example that looks like a number stays as is', () => {
+    const text = [
+      { target: 'version', label: 'Version', aliases: ['version'], example: '1.2' },
+      { target: 'price', label: 'Price', aliases: ['precio'], example: '1.2', isNumeric: true },
+    ];
+    assert.equal(buildTemplateCsv(text, { locale: 'es_ES' }), 'version;precio\n1.2;1,2');
+    assert.equal(buildTemplateCsv([text[0]], { locale: 'es_ES' }), 'version\n1.2');
+  });
+
+  it('the header-only variant uses the separator too', () => {
+    assert.equal(buildTemplateCsv(fields, { locale: 'es_ES', includeExampleRow: false }), 'nombre;precio;cantidad');
+  });
+});

@@ -1,6 +1,8 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { ImportParseError, decodeCsvBuffer, detectDelimiter, parseDelimited } from '../parseDelimited.js';
+import { parseImportNumber } from '../parseImportNumber.js';
+import { csvField, csvNumber, csvSeparator, CSV_BOM } from '../../csv/csvSerializer.js';
 
 describe('detectDelimiter', () => {
   it('detects comma', () => {
@@ -185,5 +187,36 @@ describe('decodeCsvBuffer', () => {
       const bytes = new Uint8Array([0x41, b, 0x42]);
       assert.doesNotThrow(() => decodeCsvBuffer(bytes.buffer));
     }
+  });
+});
+
+// ETP-6719 — round trip: what the export side writes (BOM, ';', decimal comma) reads back through the import parser.
+describe('CSV round trip — Spanish export parses back to the same values (ETP-6719)', () => {
+  const locale = 'es_ES';
+  const rows = [
+    { name: 'Molina, S.L.', amount: -57.27 },
+    { name: 'Acme; Ltd', amount: 2504.85 },
+    { name: 'Ñandú "Sur"', amount: 0 },
+    { name: '=1+1', amount: 3 },
+  ];
+  const sep = csvSeparator(locale);
+  const text = CSV_BOM + ['Nombre', 'Importe'].map(csvField).join(sep) + '\n'
+    + rows.map((r) => [csvField(r.name), csvNumber(r.amount, locale)].join(sep)).join('\n');
+
+  it('detects ";", keeps every name (quoted ones included) and reads every amount back as the same number', () => {
+    // The file is read as the import does: bytes through TextDecoder (which drops the BOM), then parseDelimited.
+    const decoded = new TextDecoder('utf-8').decode(new TextEncoder().encode(text));
+    const parsed = parseDelimited(decoded);
+    assert.equal(parsed.delimiter, ';');
+    assert.deepEqual(parsed.headers, ['Nombre', 'Importe']);
+    assert.deepEqual(parsed.rows.map((r) => r.Importe), ['-57,27', '2504,85', '0', '3']);
+    assert.deepEqual(parsed.rows.map((r) => parseImportNumber(r.Importe)), rows.map((r) => r.amount));
+    assert.deepEqual(parsed.rows.map((r) => r.Nombre), ['Molina, S.L.', 'Acme; Ltd', 'Ñandú "Sur"', "'=1+1"]);
+  });
+
+  it('the BOM does not corrupt the first header when the text is parsed as decoded bytes', () => {
+    const bytes = new TextEncoder().encode(text);
+    assert.deepEqual([...bytes.slice(0, 3)], [0xef, 0xbb, 0xbf]);
+    assert.equal(parseDelimited(new TextDecoder('utf-8').decode(bytes)).headers[0], 'Nombre');
   });
 });
