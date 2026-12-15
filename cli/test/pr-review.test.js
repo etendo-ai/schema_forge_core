@@ -530,7 +530,8 @@ describe('summarizeReview', () => {
       ],
     });
 
-    assert.match(body, /Copilot PR Review/);
+    assert.match(body, /## PR diff rules/);
+    assert.doesNotMatch(body, /Copilot/);
     assert.match(body, /Warnings/);
     assert.match(body, /Dependency added\./);
   });

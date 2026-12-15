@@ -453,7 +453,7 @@ export function renderReviewBody(summary) {
 
   return [
     REVIEW_MARKER,
-    '## Copilot PR Review',
+    '## PR diff rules',
     '',
     `Outcome: **${outcome}**`,
     '',

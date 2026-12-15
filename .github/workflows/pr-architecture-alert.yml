@@ -1,4 +1,4 @@
-name: Copilot PR Review
+name: PR diff rules
 
 on:
   pull_request:
@@ -40,7 +40,7 @@ jobs:
             const fs = require("fs");
             const r = JSON.parse(fs.readFileSync("review-report.json", "utf8"));
             const body = r.body || JSON.stringify(r, null, 2);
-            console.log("===== Copilot PR Review report =====");
+            console.log("===== PR diff rules report =====");
             console.log("decision: " + (r.summary && r.summary.decision));
             console.log(body);
             if (process.env.GITHUB_STEP_SUMMARY) {
@@ -115,7 +115,7 @@ jobs:
                 });
               }
 
-              await dismissManagedReviews('Blocking findings resolved by the latest Copilot PR Review run.');
+              await dismissManagedReviews('Blocking findings resolved by the latest PR diff rules run.');
               return;
             }
 
@@ -137,7 +137,7 @@ jobs:
 
             if (report.summary.decision === 'request_changes') {
               await dismissManagedReviews(
-                'Superseded by a newer Copilot PR Review run for this PR head commit.',
+                'Superseded by a newer PR diff rules run for this PR head commit.',
                 (review) => review.commit_id !== commit_id,
               );
 
@@ -159,11 +159,11 @@ jobs:
               return;
             }
 
-            await dismissManagedReviews('Blocking findings downgraded to warnings by the latest Copilot PR Review run.');
+            await dismissManagedReviews('Blocking findings downgraded to warnings by the latest PR diff rules run.');
 
       - name: Fail on blocking findings
         if: steps.publish.outputs.decision == 'request_changes'
         run: |
-          echo 'Blocking findings detected by Copilot PR Review.'
+          echo 'Blocking findings detected by the PR diff rules.'
           echo 'See the "Print review report" step above and the run summary for the full list of findings.'
           exit 1

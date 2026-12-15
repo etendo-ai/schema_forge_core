@@ -19,7 +19,7 @@ covered by tests** — without opening the Sonar web UI.
   `lineHits == 0` is uncovered; a line with `conditions > coveredConditions` has partially
   uncovered branches. This is exactly the signal we need to compute uncovered ranges.
 - **Verified against the live server? YES — VERIFIED 2026-06-18** against
-  `https://sonar.etendo.cloud` with a User Token (`squ_…`, the token type required: analysis
+  `https://sonar1.etendo.cloud` with a User Token (`squ_…`, the token type required: analysis
   tokens `sqa_`/`sqp_` 403 on these endpoints). Confirmed live:
   - `/api/authentication/validate` → `{"valid":true}` (HTTP 200).
   - `/api/measures/component?metricKeys=coverage,uncovered_lines,lines_to_cover` → HTTP 200,
@@ -63,7 +63,7 @@ both scripts produce, so this convention is confirmed by existing output.
 | **schema_forge** (JS/JSX) | `etendosoftware_etendo_schema_forge_133209fc-d4ea-4f26-8699-8c76cb26648c`<br>from `sonar-project.properties` line 12 | `cli/src/push-to-neo.js` | `etendosoftware_etendo_schema_forge_133209fc-d4ea-4f26-8699-8c76cb26648c:cli/src/push-to-neo.js` |
 | **com.etendoerp.go** (Java) | `etendosoftware_com.etendoerp.go_4f22c2cf-5ab2-4734-8244-f9eb74bbbb7a`<br>from its `sonar-project.properties` line 1 | `src/com/etendoerp/go/schemaforge/NeoServlet.java` | `etendosoftware_com.etendoerp.go_4f22c2cf-5ab2-4734-8244-f9eb74bbbb7a:src/com/etendoerp/go/schemaforge/NeoServlet.java` |
 
-**Server host:** `https://sonar.etendo.cloud` (from `sonar-project.properties` line 11; also the
+**Server host:** `https://sonar1.etendo.cloud` (from `sonar-project.properties` line 11; also the
 default `SONAR_HOST_URL`).
 
 **Reading the projectKey programmatically** (mirrors `run-sonar.sh` line 18):
