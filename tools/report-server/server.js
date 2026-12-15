@@ -46,6 +46,12 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 // ---------------------------------------------------------------------------
 
 const PORT = Number.parseInt(process.env.PORT) || 3001;
+const UTF8_BOM = Buffer.from([0xef, 0xbb, 0xbf]);
+
+/** ETP-6719: a CSV starts with the UTF-8 BOM, or Excel reads it as ANSI and mangles every accent. */
+function withCsvBom(format, body) {
+  return format === 'csv' ? Buffer.concat([UTF8_BOM, body]) : body;
+}
 const JSREPORT_URL = process.env.JSREPORT_URL || 'http://localhost:5488';
 const ETENDO_URL = process.env.ETENDO_URL || 'http://localhost:8080/etendo';
 
@@ -622,7 +628,8 @@ async function renderReport(renderMatch, req, res) {
     }
 
     const contentType = jsRes.headers.get('content-type') || 'text/html';
-    const buffer = Buffer.from(await jsRes.arrayBuffer());
+    const body = Buffer.from(await jsRes.arrayBuffer());
+    const buffer = withCsvBom(format, body);
     res.writeHead(200, { 'Content-Type': contentType });
     res.end(buffer);
 
