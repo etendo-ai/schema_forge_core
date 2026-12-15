@@ -183,6 +183,17 @@ function isFilterableColumn(col) {
   return true;
 }
 
+/**
+ * ETP-6591 — an `andOnly` column is one whose condition the backend can only AND with
+ * the rest of the filter (custom fields: their conditions leave through `toQueryParams`
+ * as a separate param). While the draft joins its rows with OR, the field picker keeps
+ * such a column out (except on the row that already holds it), and the OR option is
+ * disabled while any row holds one. Absent flag = no change.
+ */
+function isAndOnlyColumn(col) {
+  return col?.andOnly === true;
+}
+
 function isRowComplete(row, col) {
   if (!row.field || !row.operator || !col) return false;
   if (NULLISH_OPS.has(row.operator)) return true;
@@ -366,6 +377,14 @@ export function AdvancedFilterBuilder({
 
   const columnLabel = useCallback((col) => labelOf(col.column) ?? col.label ?? col.key, [labelOf]);
 
+  // ETP-6591 — see isAndOnlyColumn.
+  const draftIsOr = draft.rowOperator === 'or';
+  const hasAndOnlyColumns = filterableColumns.some(isAndOnlyColumn);
+  const draftHoldsAndOnly = draft.conditions.some((r) => isAndOnlyColumn(columnByKey[r.field]));
+  const fieldOptionsFor = (row) => (draftIsOr
+    ? filterableColumns.filter((c) => !isAndOnlyColumn(c) || c.key === row.field)
+    : filterableColumns);
+
   // ETP-5007: a row the user never touched is UI noise, not an incomplete
   // condition. Only a STARTED-but-incomplete row may block Apply. Requiring
   // EVERY row to be complete made deleting the last condition a dead end:
@@ -520,7 +539,16 @@ export function AdvancedFilterBuilder({
                     </SelectTrigger>
                     <SelectContent data-testid="SelectContent__4eedf1">
                       <SelectItem value="and" data-testid="SelectItem__4eedf1">{ui('advancedFilterAnd')}</SelectItem>
-                      <SelectItem value="or" data-testid="SelectItem__4eedf1">{ui('advancedFilterOr')}</SelectItem>
+                      {/* ETP-6591 — a disabled item has no pointer events, so the title sits on a
+                          wrapper; the line below says the same for keyboard and touch users. */}
+                      <span title={draftHoldsAndOnly ? ui('advancedFilterAndOnlyHint') : undefined}>
+                        <SelectItem value="or" disabled={draftHoldsAndOnly} data-testid="SelectItem__4eedf1">{ui('advancedFilterOr')}</SelectItem>
+                      </span>
+                      {draftHoldsAndOnly && (
+                        <div className="max-w-[16rem] px-2 py-1 text-xs text-muted-foreground" data-testid="advanced-filter-or-disabled-hint">
+                          {ui('advancedFilterAndOnlyHint')}
+                        </div>
+                      )}
                     </SelectContent>
                   </Select>
                 )}
@@ -544,7 +572,7 @@ export function AdvancedFilterBuilder({
                       data-testid="SelectValue__4eedf1" />
                   </SelectTrigger>
                   <SelectContent data-testid="SelectContent__4eedf1">
-                    {filterableColumns.map((c) => (
+                    {fieldOptionsFor(row).map((c) => (
                       <SelectItem key={c.key} value={c.key} data-testid="SelectItem__4eedf1">{columnLabel(c)}</SelectItem>
                     ))}
                   </SelectContent>
@@ -618,6 +646,11 @@ export function AdvancedFilterBuilder({
           );
         })}
       </div>
+      {draftIsOr && hasAndOnlyColumns && (
+        <p className="text-xs text-muted-foreground" data-testid="advanced-filter-and-only-hint">
+          {ui('advancedFilterAndOnlyHint')}
+        </p>
+      )}
       <button
         type="button"
         onClick={addRow}
