@@ -28,3 +28,34 @@ describe('DialogContent close button', () => {
     expect(screen.getByRole('button', { name: 'Close' })).toBeInTheDocument();
   });
 });
+
+describe('DialogContent hideClose', () => {
+  const make = (contentProps) => (
+    <Dialog open>
+      <DialogContent aria-describedby={undefined} data-testid="dlg" {...contentProps}>
+        <DialogTitle>title</DialogTitle>
+        <p>body</p>
+      </DialogContent>
+    </Dialog>
+  );
+
+  it('renders the built-in close button by default', () => {
+    render(make({}));
+    expect(screen.getByRole('button', { name: 'Close' })).toBeInTheDocument();
+  });
+
+  it('renders no built-in close button when hideClose is set', () => {
+    render(make({ hideClose: true }));
+    expect(screen.queryByRole('button', { name: 'Close' })).not.toBeInTheDocument();
+  });
+
+  it('does not leak hideClose to the DOM and keeps children and other props', () => {
+    render(make({ hideClose: true, className: 'extra' }));
+    const dlg = screen.getByTestId('dlg');
+    expect(dlg).not.toHaveAttribute('hideclose');
+    expect(dlg).not.toHaveAttribute('hideClose');
+    expect(dlg).toHaveClass('extra');
+    expect(screen.getByText('body')).toBeInTheDocument();
+    expect(screen.getByText('title')).toBeInTheDocument();
+  });
+});
