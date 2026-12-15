@@ -126,7 +126,7 @@ errors=()
 [[ ${#PROJECT_NAMES[@]} -eq 0 ]] && errors+=("No repo with a sonar-project.properties found; set SONAR_PROJECT_ROOTS=name=/path[,...].")
 [[ ${#FILES[@]} -eq 0 ]] && errors+=("No file specified. Usage: $0 [options] <file> [<file> ...]")
 [[ -z "${SONAR_TOKEN:-}" ]] && errors+=("SONAR_TOKEN is not defined. Add 'export SONAR_TOKEN=...' to ~/.zshrc or ~/.bashrc (must be a User Token squ_).")
-[[ -z "${SONAR_HOST_URL:-}" ]] && errors+=("SONAR_HOST_URL is not defined. Add 'export SONAR_HOST_URL=...' to ~/.zshrc or ~/.bashrc (e.g. https://sonar.etendo.cloud).")
+[[ -z "${SONAR_HOST_URL:-}" ]] && errors+=("SONAR_HOST_URL is not defined. Add 'export SONAR_HOST_URL=...' to ~/.zshrc or ~/.bashrc (e.g. https://sonar1.etendo.cloud).")
 command -v curl &>/dev/null || errors+=("curl is not installed.")
 command -v python3 &>/dev/null || errors+=("python3 is not installed.")
 if [[ -n "$BRANCH" && -n "$PR_KEY" ]]; then
