@@ -314,3 +314,18 @@ describe('filterAndTransformParams — dynamicLabels precedence', () => {
     });
   }
 });
+
+describe('filterAndTransformParams — legacyOnly parameters (ETP-6722)', () => {
+  // The interactive P&L / Balance always send showOnlyAccountsWithValue='true'; only the old viewer offers it as a choice.
+  const contract = { parameters: [
+    { name: 'dateTo', type: 'date', label: { es_ES: 'Hasta' } },
+    { name: 'showOnlyAccountsWithValue', type: 'toggle', label: { es_ES: 'Mostrar solo cuentas con valor' }, legacyOnly: true },
+  ] };
+  const params = { dateTo: '2026-03-31', showOnlyAccountsWithValue: 'true' };
+  it('an interactive export leaves it out', () => {
+    assert.deepEqual(filterAndTransformParams(params, contract, 'es_ES', { dynamicLabels: true }).map((f) => f.label), ['Hasta']);
+  });
+  it('the old viewer still prints it', () => {
+    assert.equal(filterAndTransformParams(params, contract, 'es_ES').length, 2);
+  });
+});

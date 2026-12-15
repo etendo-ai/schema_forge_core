@@ -80,7 +80,8 @@ function isoDateText(value, paramDef, contract, locale) {
  * @param {string} [locale] - defaults to en_US, same as every other shared helper
  * @param {{ dynamicLabels?: boolean }} [opts] - `dynamicLabels` (ETP-6618): the export of an interactive view that asks
  *   for it (render body `dynamicLabels: true`) names each filter as its panel does, the parameter's `dynamicLabel` when it
- *   declares one; any other export (the classic viewer) keeps `summaryLabel` / `label`, exactly as before
+ *   declares one, and leaves out a `legacyOnly` parameter (ETP-6722); any other export (the classic viewer) keeps
+ *   `summaryLabel` / `label` and every parameter, exactly as before
  * @returns {Array<{label: string, value: string}>}
  */
 export function filterAndTransformParams(params, contract, locale = 'en_US', { dynamicLabels = false } = {}) {
@@ -130,6 +131,9 @@ export function filterAndTransformParams(params, contract, locale = 'en_US', { d
       // view (e.g. a `ledgerStart` dateFrom on a point-in-time balance) must
       // not print in the export header, while staying a live control.
       if (paramDef?.excludeFromSummary) return false;
+      // ETP-6722 CP-12: a `legacyOnly` param is a control only the old viewer offers (P&L / Balance "show only accounts
+      // with value", which the interactive view always sends as 'true'): its export never prints it as a choice.
+      if (dynamicLabels && paramDef?.legacyOnly) return false;
       return !section?.excludeFromSummary;
     })
     .map(([k, v]) => {
