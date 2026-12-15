@@ -51,7 +51,7 @@ export function csvField(value) {
  * from the render data, so a template writes a bare `{{csvSep}}`. Mirrored in JSREPORT_HELPER_SOURCES.
  */
 export function csvSep(options) {
-  var root = options && options.data && options.data.root;
+  const root = options && options.data && options.data.root;
   return /^es/.test(String((root && root.meta && root.meta.locale) || '')) ? ';' : ',';
 }
 
@@ -63,7 +63,7 @@ export function csvSep(options) {
  * Excel reads the cell as a number. Mirrored in JSREPORT_HELPER_SOURCES.
  */
 export function csvNum(value, options) {
-  var s = value == null ? '' : String(value);
+  const s = value == null ? '' : String(value);
   if (!/^-?\d+(\.\d+)?$/.test(s)) return csvField(value);
   return csvSep(options) === ';' ? s.replace('.', ',') : s;
 }
@@ -367,7 +367,7 @@ export function createReportHelpers({ numberFormat } = {}) {
   // Mirrored in JSREPORT_HELPER_SOURCES.
   function pctRatio(value) {
     if (value == null || value === '') return '';
-    var num = Number(value);
+    const num = Number(value);
     if (!isFinite(num)) return '';
     return Number((num / 100).toFixed(6));
   }
