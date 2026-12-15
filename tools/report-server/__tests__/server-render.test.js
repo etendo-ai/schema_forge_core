@@ -158,6 +158,17 @@ describe('registerReportHelpers whitelist stability contract', () => {
     'periodOrder',
     'periodPages',
     'periodSpan',
+    // Already registered by core but missing from this list (red at HEAD), plus the ETP-6719 CSV helpers.
+    'periodCompared',
+    'periodComparedHeader',
+    'parseJson',
+    'round2',
+    'fixed2',
+    'numCellType',
+    'pctRatio',
+    'sheetName',
+    'csvSep',
+    'csvNum',
   ].sort();
 
   it('registers exactly the documented canonical helper set', () => {
@@ -284,5 +295,20 @@ describe('server.js no-eval guard (ETP-4083 invariant)', () => {
     assert.match(serverSource, /helpersCode\s*=\s*loadHelpersFromFile/);
     assert.doesNotMatch(serverSource, /new\s+Function\s*\(\s*helpersCode/);
     assert.doesNotMatch(serverSource, /eval\s*\(\s*helpersCode/);
+  });
+});
+
+// ETP-6719 — a format=csv render starts with the UTF-8 BOM. server.js starts a listener on import, so the render
+// response cannot be driven here (see the file docstring): this pins the wiring of the one place the bytes are written.
+describe('server.js CSV render response (ETP-6719 wiring contract)', () => {
+  const serverSource = readFileSync(join(__dirname, '..', 'server.js'), 'utf8');
+
+  it('declares the UTF-8 BOM as the three bytes EF BB BF', () => {
+    assert.match(serverSource, /const UTF8_BOM = Buffer\.from\(\[0xef, 0xbb, 0xbf\]\)/);
+  });
+
+  it('prefixes the BOM to the jsreport body only when the format is csv, and sends that buffer', () => {
+    assert.match(serverSource, /format === 'csv' \? Buffer\.concat\(\[UTF8_BOM, body\]\) : body/);
+    assert.match(serverSource, /res\.end\(buffer\)/);
   });
 });

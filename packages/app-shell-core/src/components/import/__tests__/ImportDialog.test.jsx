@@ -35,6 +35,7 @@ if (!Element.prototype.scrollIntoView) {
 
 afterEach(() => {
   cleanup();
+  localStorage.removeItem('schema-forge-locale');
 });
 
 const config = {
@@ -502,6 +503,7 @@ describe('ImportDialog — ETP-4996', () => {
   });
 
   it('downloads a template with the required marker and a sample row', async () => {
+    localStorage.setItem('schema-forge-locale', 'en_US'); // ETP-6719: the CSV separator follows the UI locale
     const createObjectURLSpy = vi.fn().mockReturnValue('blob:mock-url');
     const originalCreate = URL.createObjectURL;
     const originalRevoke = URL.revokeObjectURL;
@@ -528,6 +530,7 @@ describe('ImportDialog — ETP-4996', () => {
    * and found a language they had not chosen.
    */
   it('writes the sample row in the session language when the window declares exampleKeys', async () => {
+    localStorage.setItem('schema-forge-locale', 'en_US'); // ETP-6719: the CSV separator follows the UI locale
     const createObjectURLSpy = vi.fn().mockReturnValue('blob:mock-url');
     const originalCreate = URL.createObjectURL;
     const originalRevoke = URL.revokeObjectURL;
@@ -559,6 +562,7 @@ describe('ImportDialog — ETP-4996', () => {
   // cell: a template with an empty sample row teaches nothing, and `validateRow` would then
   // reject the very file the dialog handed out on its required columns.
   it('falls back to the declared example when the key is unknown or there is no translator', async () => {
+    localStorage.setItem('schema-forge-locale', 'en_US'); // ETP-6719: the CSV separator follows the UI locale
     const createObjectURLSpy = vi.fn().mockReturnValue('blob:mock-url');
     const originalCreate = URL.createObjectURL;
     const originalRevoke = URL.revokeObjectURL;
@@ -580,7 +584,79 @@ describe('ImportDialog — ETP-4996', () => {
     }
   });
 
+  it('es_ES: the template starts with the UTF-8 BOM, separates with ";" and writes the sample number with a decimal comma (ETP-6719)', async () => {
+    localStorage.setItem('schema-forge-locale', 'es_ES');
+    const createObjectURLSpy = vi.fn().mockReturnValue('blob:mock-url');
+    const originalCreate = URL.createObjectURL;
+    const originalRevoke = URL.revokeObjectURL;
+    URL.createObjectURL = createObjectURLSpy;
+    URL.revokeObjectURL = vi.fn();
+    const keyed = {
+      ...productConfig,
+      fields: productConfig.fields.map((f) => (f.target === 'salesPrice' ? { ...f, example: '12.50' } : f)),
+    };
+    try {
+      render(<ImportDialog open config={keyed} token="t" postBatch={vi.fn()} simSearchFn={vi.fn()} onImported={() => {}} />);
+      fireEvent.click(screen.getByTestId('ImportDialog__downloadTemplate'));
+      const bytes = new Uint8Array(await createObjectURLSpy.mock.calls[0][0].arrayBuffer());
+      expect([...bytes.slice(0, 3)]).toEqual([0xef, 0xbb, 0xbf]);
+      const csv = new TextDecoder('utf-8').decode(bytes);
+      expect(csv).toBe('codigo *;nombre *;precio\nSKU-1001;Tornillo M8;12,50');
+    } finally {
+      URL.createObjectURL = originalCreate;
+      URL.revokeObjectURL = originalRevoke;
+    }
+  });
+
+  it('en_US: the template still starts with the BOM but keeps "," and "." (ETP-6719)', async () => {
+    localStorage.setItem('schema-forge-locale', 'en_US');
+    const createObjectURLSpy = vi.fn().mockReturnValue('blob:mock-url');
+    const originalCreate = URL.createObjectURL;
+    const originalRevoke = URL.revokeObjectURL;
+    URL.createObjectURL = createObjectURLSpy;
+    URL.revokeObjectURL = vi.fn();
+    const keyed = {
+      ...productConfig,
+      fields: productConfig.fields.map((f) => (f.target === 'salesPrice' ? { ...f, example: '12.50' } : f)),
+    };
+    try {
+      render(<ImportDialog open config={keyed} token="t" postBatch={vi.fn()} simSearchFn={vi.fn()} onImported={() => {}} />);
+      fireEvent.click(screen.getByTestId('ImportDialog__downloadTemplate'));
+      const bytes = new Uint8Array(await createObjectURLSpy.mock.calls[0][0].arrayBuffer());
+      expect([...bytes.slice(0, 3)]).toEqual([0xef, 0xbb, 0xbf]);
+      expect(new TextDecoder('utf-8').decode(bytes)).toBe('codigo *,nombre *,precio\nSKU-1001,Tornillo M8,12.50');
+    } finally {
+      URL.createObjectURL = originalCreate;
+      URL.revokeObjectURL = originalRevoke;
+    }
+  });
+
+  it('the errors file starts with the BOM and separates with ";" in a Spanish session (ETP-6719)', async () => {
+    localStorage.setItem('schema-forge-locale', 'es_ES');
+    const createObjectURLSpy = vi.fn().mockReturnValue('blob:mock-url');
+    const originalCreate = URL.createObjectURL;
+    const originalRevoke = URL.revokeObjectURL;
+    URL.createObjectURL = createObjectURLSpy;
+    URL.revokeObjectURL = vi.fn();
+    try {
+      const existingKeyFetchFn = vi.fn(async () => [{ searchKey: 'SKU-1001' }]);
+      render(<ImportDialog open config={productConfig} token="t" postBatch={vi.fn()}
+        simSearchFn={vi.fn()} existingKeyFetchFn={existingKeyFetchFn} onImported={() => {}} />);
+      await uploadTo('codigo,nombre,precio\nSKU-1001,Tornillo,3.50\nSKU-9999,Nuevo,4.00');
+      fireEvent.click(screen.getByTestId('ImportReviewQueue__download'));
+      const bytes = new Uint8Array(await createObjectURLSpy.mock.calls[0][0].arrayBuffer());
+      expect([...bytes.slice(0, 3)]).toEqual([0xef, 0xbb, 0xbf]);
+      const header = new TextDecoder('utf-8').decode(bytes).split('\n')[0];
+      expect(header.split(';')).toHaveLength(4);
+      expect(header).toMatch(/^codigo;nombre;precio;/);
+    } finally {
+      URL.createObjectURL = originalCreate;
+      URL.revokeObjectURL = originalRevoke;
+    }
+  });
+
   it('writes the template in the session language and still maps it back', async () => {
+    localStorage.setItem('schema-forge-locale', 'en_US'); // ETP-6719: the CSV separator follows the UI locale
     const createObjectURLSpy = vi.fn().mockReturnValue('blob:mock-url');
     const originalCreate = URL.createObjectURL;
     const originalRevoke = URL.revokeObjectURL;

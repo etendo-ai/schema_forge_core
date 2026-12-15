@@ -1,12 +1,12 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { csvField, neutralizeSpreadsheetCell } from '../csvSerializer.js';
-import { CSV_NEUTRALIZATION_FIXTURES } from '../csvNeutralizationFixtures.js';
+import { CSV_BOM, csvField, csvNumber, csvSeparator, neutralizeSpreadsheetCell } from '../csvSerializer.js';
+import { CSV_NEUTRALIZATION_FIXTURES, CSV_NUMBER_CELL_FIXTURES } from '../csvNeutralizationFixtures.js';
 
 /** Applies RFC 4180 quoting the way csvField does, so a fixture's expected cell can be
  * turned into the expected FIELD without restating the quoting rule per case. */
 function quoted(cell) {
-  return /[",\n\r]/.test(cell) ? `"${cell.replace(/"/g, '""')}"` : cell;
+  return /[",;\n\r]/.test(cell) ? `"${cell.replace(/"/g, '""')}"` : cell;
 }
 
 describe('neutralizeSpreadsheetCell — the canonical fixture contract (ADR-0004 D2/D3)', () => {
@@ -81,5 +81,57 @@ describe('csvField — neutralization then RFC 4180 quoting', () => {
 
   it('is deterministic across repeated calls', () => {
     assert.equal(csvField('=1+1'), csvField('=1+1'));
+  });
+});
+
+describe('csvField — the semicolon separator (ETP-6719)', () => {
+  it('quotes a value containing ";" so it is safe with either separator', () => {
+    assert.equal(csvField('a;b'), '"a;b"');
+  });
+
+  it('neutralizes before quoting when the value also holds ";"', () => {
+    assert.equal(csvField('=1;2'), '"\'=1;2"');
+  });
+
+  it('leaves a value without a separator character unquoted', () => {
+    assert.equal(csvField('plain'), 'plain');
+  });
+});
+
+describe('CSV_BOM / csvSeparator (ETP-6719)', () => {
+  it('CSV_BOM is the single U+FEFF character', () => {
+    assert.equal(CSV_BOM, '\uFEFF');
+    assert.equal(CSV_BOM.length, 1);
+  });
+
+  it('is ";" for es_ES and es_AR', () => {
+    assert.equal(csvSeparator('es_ES'), ';');
+    assert.equal(csvSeparator('es_AR'), ';');
+  });
+
+  it('is "," for any other locale, a missing one, or a non-string', () => {
+    for (const locale of ['en_US', 'fr_FR', '', undefined, null, 5]) assert.equal(csvSeparator(locale), ',', String(locale));
+  });
+});
+
+describe('csvNumber — the number-cell exception (ETP-6719)', () => {
+  for (const { description, input, es, en } of CSV_NUMBER_CELL_FIXTURES) {
+    it(`${description}`, () => {
+      assert.equal(csvNumber(input, 'es_ES'), es);
+      assert.equal(csvNumber(input, 'en_US'), en);
+    });
+  }
+
+  it('without a locale writes the dot decimal', () => {
+    assert.equal(csvNumber(-57.27), '-57.27');
+  });
+
+  it('never groups thousands and never rounds', () => {
+    assert.equal(csvNumber('1234567.891234', 'es_ES'), '1234567,891234');
+  });
+
+  it('a negative number is not neutralized, while the same text with a trailing letter still is', () => {
+    assert.equal(csvNumber('-57.27', 'en_US'), '-57.27');
+    assert.equal(csvNumber('-57.27x', 'en_US'), "'-57.27x");
   });
 });

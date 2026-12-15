@@ -31,6 +31,31 @@ describe('buildErrorsCsv', () => {
   const headers = ['Nombre Comercial', 'Correo', 'Pais'];
   const mapping = { 'Nombre Comercial': 'name', 'Correo': 'email', 'Pais': null };
 
+  // ETP-6719 — the separator follows the UI locale; a cell holding the separator is quoted either way.
+  it('separates with ";" for a Spanish locale and quotes a value containing it', () => {
+    const entry = {
+      row: { name: 'Acme; SL', email: 'not-an-email' },
+      errors: [{ target: 'email', message: 'Not a valid email address.' }],
+      status: 'pending',
+    };
+    const [headerLine, dataLine] = buildErrorsCsv([entry], headers, mapping, 'Error', undefined, 'es_ES').split('\n');
+    expect(headerLine).toBe('Nombre Comercial;Correo;Error');
+    expect(dataLine).toBe('"Acme; SL";not-an-email;email: Not a valid email address.');
+  });
+
+  it('keeps "," for en_US and when no locale is given, and still quotes a value containing ";"', () => {
+    const entry = {
+      row: { name: 'Acme; SL', email: 'x' },
+      errors: [{ target: 'email', message: 'Bad.' }],
+      status: 'pending',
+    };
+    for (const locale of ['en_US', undefined]) {
+      const [headerLine, dataLine] = buildErrorsCsv([entry], headers, mapping, 'Error', undefined, locale).split('\n');
+      expect(headerLine).toBe('Nombre Comercial,Correo,Error');
+      expect(dataLine).toBe('"Acme; SL",x,email: Bad.');
+    }
+  });
+
   it('uses the original CSV headers as columns, in the original column order', () => {
     const entry = {
       row: { name: 'Andres', email: 'not-an-email' },
