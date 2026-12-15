@@ -1,6 +1,6 @@
 # SonarQube — quick access reference
 
-Host: `https://sonar.etendo.cloud/`
+Host: `https://sonar1.etendo.cloud/`
 Auth env vars (already exported in `~/.zshrc`): `SONAR_TOKEN` (Bearer), `SONAR_HOST_URL`.
 
 ## CRITICAL: bypass RTK for any curl to Sonar

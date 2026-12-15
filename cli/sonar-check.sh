@@ -73,7 +73,7 @@ if [[ -z "${SONAR_TOKEN:-}" ]]; then
 fi
 
 if [[ -z "${SONAR_HOST_URL:-}" ]]; then
-  errors+=("SONAR_HOST_URL is not defined. Add 'export SONAR_HOST_URL=...' to your ~/.zshrc or ~/.bashrc (e.g. https://sonar.etendo.cloud).")
+  errors+=("SONAR_HOST_URL is not defined. Add 'export SONAR_HOST_URL=...' to your ~/.zshrc or ~/.bashrc (e.g. https://sonar1.etendo.cloud).")
 fi
 
 if ! command -v sonar-scanner &>/dev/null; then
