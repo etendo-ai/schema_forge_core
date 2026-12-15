@@ -22,6 +22,16 @@ describe('buildFieldValidation (ETP-4555)', () => {
     assert.equal(v.minimum, 0);
   });
 
+  it('applies the raw column length to text types only, an explicit decision to any type (ETP-4557)', () => {
+    for (const type of ['string', 'text', 'textarea']) {
+      assert.equal(buildFieldValidation({ raw: { maxLength: '60' }, type }).maxLength, 60);
+    }
+    for (const type of ['foreignKey', 'boolean', 'date', 'dateTime', 'amount', 'integer', 'enum']) {
+      assert.equal(buildFieldValidation({ raw: { maxLength: '22' }, type }), undefined);
+    }
+    assert.equal(buildFieldValidation({ raw: { maxLength: '22' }, decision: { maxLength: 5 }, type: 'foreignKey' }).maxLength, 5);
+  });
+
   it('mirrors required only when true', () => {
     assert.equal(buildFieldValidation({ required: true, decision: { minLength: 1 } }).required, true);
     assert.equal(buildFieldValidation({ required: false, decision: { minLength: 1 } }).required, undefined);
