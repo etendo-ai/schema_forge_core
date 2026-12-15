@@ -1,7 +1,9 @@
-# Copilot PR Review Gate
+# PR diff rules (formerly Copilot PR Review Gate)
 
 > **Status:** APPLIED in repository automation
-> **Last updated:** 2026-04-14
+> **Last updated:** 2026-12-14
+
+ETP-6729 renamed the deterministic gate to "PR diff rules": the workflow, the report title (`## PR diff rules`) and its log and review messages. It never used Copilot or AI. The `<!-- copilot-pr-review -->` marker and the `architecture-check` job id keep their old names, so the comments and reviews of open PRs, and any check that requires the job, still match.
 
 ## Context
 
