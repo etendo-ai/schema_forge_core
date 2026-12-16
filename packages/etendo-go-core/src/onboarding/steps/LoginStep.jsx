@@ -26,12 +26,14 @@ function maskEmail(email) {
   return `${email[0]}******${email.slice(at)}`;
 }
 
-export function LoginStep({ config, stepData, onNext, onBack, goToStep, setToken, setAccountName, setCapabilities, routeByEnvironments, draftSaveWarning, initialEmail, emailReadOnly = false, onAuthenticated, onAccountChange }) {
+export function LoginStep({ config, stepData, stepOptions, onNext, onBack, goToStep, setToken, setAccountName, setCapabilities, routeByEnvironments, draftSaveWarning, initialEmail, emailReadOnly = false, onAuthenticated, onAccountChange }) {
   const ui = useUI();
   const { locale, setLocale } = useLocaleSwitch();
 
   const resetTokenFromUrl = new URLSearchParams(window.location.search).get('resetToken') || '';
-  const [view, setView] = useState(resetTokenFromUrl ? 'reset-password' : 'login'); // 'login' | 'forgot-password' | 'reset-password'
+  // ETP-6735: a spent login link opens this step straight on "forgot password".
+  const initialView = stepOptions?.view === 'forgot-password' ? 'forgot-password' : 'login';
+  const [view, setView] = useState(resetTokenFromUrl ? 'reset-password' : initialView); // 'login' | 'forgot-password' | 'reset-password'
 
   const [loginForm, setLoginForm] = useState({ email: initialEmail || stepData?.email || '', password: '' });
   const [loginError, setLoginError] = useState(null);
