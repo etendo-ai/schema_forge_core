@@ -149,7 +149,7 @@ describe('buildGroupedTree — comparison', () => {
     assert.equal(tree.kpis.soldOutCount, null);
   });
 
-  it('no stock at the compared date is worth nothing there: value_ref 0 and a value variation, even with no cost then', () => {
+  it('a missing value on either side is never invented: the reference quantity reads 0, the value and its variation stay null', () => {
     const rows = [
       leaf('A', 'F', 'New', { qty: 4, unit_cost: 5, value: 20, qty_ref: null, unit_cost_ref: null, value_ref: null }),
       leaf('A', 'F', 'Gone', { qty: 0, unit_cost: null, value: null, qty_ref: 3, unit_cost_ref: 2, value_ref: 6 }),
@@ -157,9 +157,10 @@ describe('buildGroupedTree — comparison', () => {
     ];
     const tree = buildGroupedTree(rows, { groupBy: 'none', compare: true });
     const by = Object.fromEntries(tree.rows.map((r) => [r.name, r]));
-    assert.deepEqual([by.New.qty_ref, by.New.value_ref, by.New.valueVariation, by.New.valueVariationPct], [0, 0, 20, null]);
-    assert.deepEqual([by.Gone.value, by.Gone.valueVariation], [0, -6]);
-    // A real quantity with no cost stays unknown: the variation is not invented.
+    // No history at the compared date and no value there: a variation against a null base is null.
+    assert.deepEqual([by.New.qty_ref, by.New.value_ref, by.New.valueVariation, by.New.valueVariationPct], [0, null, null, null]);
+    // Qty 0 with no cost now: no value, so no variation either (it used to read 0 and -6).
+    assert.deepEqual([by.Gone.value, by.Gone.valueVariation], [null, null]);
     assert.deepEqual([by.NoCostThen.value_ref, by.NoCostThen.valueVariation], [null, null]);
     assert.equal(tree.totals.value_ref, 6);
     assert.deepEqual([tree.kpis.stockValueRef, tree.kpis.unitsRef], [6, 5]);
@@ -202,6 +203,30 @@ describe('buildGroupedTree — cost, totals and KPIs', () => {
     assert.equal(tree.totals.value, 20);
   });
 
+  // The value rule (ETP-6711): a leaf's value is the SQL's, null unless the row has both a quantity and a cost.
+  for (const [label, extra, expected] of [
+    ['qty 0 with a cost is 0', { qty: 0, unit_cost: 3, value: 0 }, 0],
+    ['qty 0 with no cost is null', { qty: 0, unit_cost: null, value: null }, null],
+    ['qty N with no cost is null', { qty: 7, unit_cost: null, value: null }, null],
+    ['no quantity at all is null even if the row carries a value', { qty: null, unit_cost: 3, value: 0 }, null],
+    ['qty N with a cost is the SQL value', { qty: 7, unit_cost: 3, value: 21 }, 21],
+  ]) {
+    it(`value rule: ${label}`, () => {
+      const [item] = buildGroupedTree([leaf('A', 'F', 'X', extra)], { groupBy: 'none' }).rows;
+      assert.equal(item.value, expected);
+    });
+  }
+
+  it('value rule on the reference: qty_ref 0 with a cost is 0, with no cost null, and the variation against a null base is null', () => {
+    const rows = [
+      leaf('A', 'F', 'Costed', { qty: 2, value: 4, qty_ref: 0, value_ref: 0 }),
+      leaf('A', 'F', 'NoCost', { qty: 2, value: 4, qty_ref: 0, value_ref: null }),
+    ];
+    const by = Object.fromEntries(buildGroupedTree(rows, { groupBy: 'none', compare: true }).rows.map((r) => [r.name, r]));
+    assert.deepEqual([by.Costed.value_ref, by.Costed.valueVariation], [0, 4]);
+    assert.deepEqual([by.NoCost.value_ref, by.NoCost.valueVariation, by.NoCost.valueVariationPct], [null, null, null]);
+  });
+
   it('sums are free of float noise', () => {
     const rows = [leaf('A', 'F', 'X', { qty: 0.1, value: 0.1 }), leaf('A', 'F', 'Y', { qty: 0.2, value: 0.2 })];
     assert.equal(buildGroupedTree(rows, { groupBy: 'warehouse' }).rows[0].qty, 0.3);
@@ -226,31 +251,38 @@ describe('buildGroupedTree — cost, totals and KPIs', () => {
     assert.equal(tree.totals.itemCount, ROWS.length + 1);
   });
 
-  it('an item names its warehouse (showWarehouse) only when it is named by its product and no level above is the warehouse', () => {
-    const items = (opts) => buildGroupedTree(ROWS, opts).rows.filter((r) => r.type === 'item');
-    assert.ok(items({ groupBy: 'none' }).every((r) => r.showWarehouse === true));
-    assert.ok(items({ groupBy: 'category' }).every((r) => r.showWarehouse === false));
-    assert.ok(items({ groupBy: 'warehouse' }).every((r) => r.showWarehouse === false));
-    assert.ok(items({ groupBy: 'product' }).every((r) => r.showWarehouse === false));
+  it('every grouping lists one item per warehouse x product, each with its own warehouse, and no flag asks to append it to the name', () => {
+    for (const opts of [{ groupBy: 'none' }, { groupBy: 'category' }, { groupBy: 'warehouse' }, { groupBy: 'product' }, { groupBy: 'category', thenBy: 'warehouse' }]) {
+      const items = buildGroupedTree(ROWS, opts).rows.filter((r) => r.type === 'item');
+      assert.equal(items.length, 4, JSON.stringify(opts));
+      assert.ok(items.every((r) => r.warehouse_name !== '' && !('showWarehouse' in r)), JSON.stringify(opts));
+    }
   });
 
-  it('grouped by category alone, a product is one item across warehouses: sums, cost = value / units, no warehouse of its own', () => {
+  it('grouped by category alone, a product held in two warehouses is two items (no merge), sorted by product then warehouse', () => {
     const tree = buildGroupedTree(ROWS, { groupBy: 'category' });
-    const water = tree.rows.filter((r) => r.type === 'item' && r.product_name === 'Water');
-    assert.equal(water.length, 1);
-    assert.deepEqual([water[0].qty, water[0].value, water[0].unit_cost, water[0].warehouse_id, water[0].warehouse_name], [140, 140, 1, '', '']);
     const drinks = tree.rows.find((r) => r.type === 'group' && r.name === 'Drinks');
-    assert.equal(drinks.childCount, 2); // Water (2 warehouses) and Beer
+    assert.equal(drinks.childCount, 3); // Beer (Alpha), Water (Alpha), Water (Zeta)
     assert.deepEqual([drinks.qty, drinks.value], [140, 140]);
-    // The other combinations keep one item per warehouse x product.
-    assert.equal(buildGroupedTree(ROWS, { groupBy: 'none' }).rows.filter((r) => r.type === 'item').length, 4);
-    assert.equal(buildGroupedTree(ROWS, { groupBy: 'category', thenBy: 'warehouse' }).rows.filter((r) => r.type === 'item').length, 4);
+    assert.deepEqual(
+      tree.rows.filter((r) => r.parentId === drinks.node_id).map((r) => [r.product_name, r.warehouse_name, r.qty, r.unit_cost]),
+      [['Beer', 'Alpha', 0, 3], ['Water', 'Alpha', 40, 1], ['Water', 'Zeta', 100, 1]],
+    );
   });
 
-  it('merged items carry the comparison: summed reference, variation and sold-out', () => {
+  it('items of one product sort by warehouse in `none` too, whichever order the rows arrive in', () => {
+    const rows = [leaf('Zeta', 'F', 'Water'), leaf('Alpha', 'F', 'Water'), leaf('Mid', 'F', 'Apple')];
+    const names = buildGroupedTree(rows, { groupBy: 'none' }).rows.map((r) => `${r.product_name}/${r.warehouse_name}`);
+    assert.deepEqual(names, ['Apple/Mid', 'Water/Alpha', 'Water/Zeta']);
+  });
+
+  it('a group over unmerged items sums their comparison: reference, variation and sold-out stay per item', () => {
     const rows = [leaf('A', 'F', 'X', { qty: 0, value: 0, qty_ref: 3, value_ref: 6 }), leaf('B', 'F', 'X', { qty: 0, value: 0, qty_ref: 2, value_ref: 4 })];
-    const item = buildGroupedTree(rows, { groupBy: 'category', compare: true }).rows.find((r) => r.type === 'item');
-    assert.deepEqual([item.qty_ref, item.value_ref, item.qtyVariation, item.soldOut, item.unit_cost_ref], [5, 10, -5, true, 2]);
+    const tree = buildGroupedTree(rows, { groupBy: 'category', compare: true });
+    const items = tree.rows.filter((r) => r.type === 'item');
+    assert.deepEqual(items.map((r) => [r.qty_ref, r.value_ref, r.qtyVariation, r.soldOut]), [[3, 6, -3, true], [2, 4, -2, true]]);
+    const group = tree.rows.find((r) => r.type === 'group');
+    assert.deepEqual([group.qty_ref, group.value_ref, group.qtyVariation], [5, 10, -5]);
   });
 
   it('a negative stock is stock: "sin stock" is exactly zero, "con stock" is anything else (the table lists the negative ones)', () => {
@@ -368,7 +400,7 @@ describe('buildGroupedTree — products with no stock history (ETP-6711)', () =>
     const tree = buildGroupedTree(WITH_NEVER, groupsOptions(contract, { groupBy: 'warehouse' }, 'es_ES'));
     const [group] = noHistoryGroup(tree);
     assert.deepEqual([group.name, group.note, group.node_id, group.id], ['Sin historial', 'Nunca se movieron', `warehouse:${NO_HISTORY_GROUP_ID}`, NO_HISTORY_GROUP_ID]);
-    assert.deepEqual(tree.rows.filter((r) => r.parentId === group.node_id).map((r) => [r.name, r.showWarehouse, r.noHistory]), [['Ghost', false, true]]);
+    assert.deepEqual(tree.rows.filter((r) => r.parentId === group.node_id).map((r) => [r.name, r.noHistory]), [['Ghost', true]]);
     assert.deepEqual([group.qty, group.value, group.itemCount], [0, null, 1]);
   });
 
@@ -402,20 +434,20 @@ describe('buildGroupedTree — products with no stock history (ETP-6711)', () =>
     assert.equal(new Set(tree.rows.map((r) => r.node_id)).size, tree.rows.length);
   });
 
-  it('under category / product / none groupings the item stays in place with noHistory and no warehouse name', () => {
+  it('under category / product / none groupings the item stays in place with noHistory and an empty warehouse', () => {
     for (const groupBy of ['category', 'product', 'none']) {
       const tree = buildGroupedTree(WITH_NEVER, { groupBy });
       assert.equal(noHistoryGroup(tree).length, 0, groupBy);
       const ghost = tree.rows.find((r) => r.type === 'item' && r.product_name === 'Ghost');
-      assert.deepEqual([ghost.noHistory, ghost.showWarehouse], [true, false], groupBy);
+      assert.deepEqual([ghost.noHistory, ghost.warehouse_name], [true, ''], groupBy);
     }
     const drinks = buildGroupedTree(WITH_NEVER, { groupBy: 'category' }).rows.find((r) => r.type === 'group' && r.name === 'Drinks');
     assert.equal(drinks.noHistory, undefined); // only the synthetic warehouse group is flagged
   });
 
-  it('mergeByProduct (category-only) keeps noHistory only when the product has that one leaf, and a real product is not flagged', () => {
+  it('category-only: only the never-moved product is flagged noHistory; the real ones stay one item per warehouse', () => {
     const items = buildGroupedTree(WITH_NEVER, { groupBy: 'category' }).rows.filter((r) => r.type === 'item');
-    assert.deepEqual(items.map((r) => [r.product_name, r.noHistory]).sort(), [['Beer', false], ['Cheese', false], ['Ghost', true], ['Water', false]]);
+    assert.deepEqual(items.map((r) => [r.product_name, r.noHistory]).sort(), [['Beer', false], ['Cheese', false], ['Ghost', true], ['Water', false], ['Water', false]]);
   });
 
   it('a never-moved kg product does not turn a "Unit" group total into mixed', () => {
@@ -580,14 +612,22 @@ describe('renderVariation / the render meta — what the print says about a chan
     assert.deepEqual([item.group, item.printCode, item.printName], ['Zeta', 'SK-Water', 'Water']);
     const top = printed.find((r) => r.type === 'group' && r.name === 'Zeta');
     assert.deepEqual([top.group, top.printCode], ['Zeta', '']);
-    // Sin agrupar: an item names its warehouse, and sits under no group.
+    // Sin agrupar: an item is named by its product alone (the warehouse is a column), and sits under no group.
     const flat = buildRenderGroupsTree(ROWS, { groupBy: 'none' }, {}).rows[0];
-    assert.match(flat.printName, / · /);
+    assert.deepEqual([flat.printName, flat.warehouse_name], ['Beer', 'Alpha']);
     assert.equal(flat.group, ''); // under no group
     // Grouped by product: the group carries the reference, its warehouse items none.
     const byProduct = buildRenderGroupsTree(ROWS, { groupBy: 'product' }, {}).rows;
     assert.equal(byProduct.find((r) => r.type === 'group').printCode.startsWith('SK-'), true);
     assert.equal(byProduct.find((r) => r.type === 'item').printCode, '');
+  });
+
+  it('groupsShowWarehouse is false only when warehouse is a group level (groupBy or thenBy)', () => {
+    const show = (params) => buildRenderGroupsTree(ROWS, params, {}).meta.groupsShowWarehouse;
+    assert.deepEqual(
+      [{ groupBy: 'none' }, { groupBy: 'category' }, { groupBy: 'product' }, { groupBy: 'warehouse' }, { groupBy: 'category', thenBy: 'warehouse' }, { groupBy: 'warehouse', thenBy: 'category' }].map(show),
+      [true, true, true, false, false, false],
+    );
   });
 
   it('a collapsed group prints only its subtotal row: the rows are the ones the screen shows', () => {
