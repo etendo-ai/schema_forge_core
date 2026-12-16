@@ -90,7 +90,8 @@ describe('Stock templates render with the helpers the deployed report server reg
     assert.equal(csvLine(csv, 'Salt'), 'Alpha;SK-Salt;Salt;0,00;Unit;;');
     const xlsx = xlsxOf(data);
     const num = (v) => `<td data-cell-type="number" data-cell-format-str="#,##0.00">${v}</td>`;
-    assert.ok(xlsxRow(xlsx, 'Cheese').includes(`<td>Unit</td>${num('2.5')}${num('0')}`));
+    const esc = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    assert.match(xlsxRow(xlsx, 'Cheese'), new RegExp(`<td>Unit</td>\\s*${esc(num('2.5'))}\\s*${esc(num('0'))}`));
     const blank = '<td data-cell-type="string" data-cell-format-str="#,##0.00"></td>';
     assert.match(xlsxRow(xlsx, 'Salt'), new RegExp(`<td>Unit</td>\\s*${blank}\\s*${blank}`)); // no cost, no value
   });
