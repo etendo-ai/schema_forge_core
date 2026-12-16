@@ -1,6 +1,7 @@
 // @covers packages/etendo-go-core/src/onboarding/api.js
 // @covers packages/etendo-go-core/src/onboarding/OnboardingFlow.jsx
 // @covers packages/etendo-go-core/src/onboarding/steps/LoginLinkStep.jsx
+// @covers packages/etendo-go-core/src/onboarding/steps/LoginStep.jsx
 // @covers packages/etendo-go-core/src/onboarding/steps/index.js
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
@@ -14,6 +15,7 @@ const source = (...parts) => readFileSync(join(__dirname, '..', 'src', 'onboardi
 const onboardingFlow = source('OnboardingFlow.jsx');
 const stepsRegistry = source('steps', 'index.js');
 const loginLinkStep = source('steps', 'LoginLinkStep.jsx');
+const loginStep = source('steps', 'LoginStep.jsx');
 
 const BASE = 'https://etendo.example.test';
 
@@ -76,5 +78,33 @@ describe('The login link lands on its own step (ETP-5847)', () => {
 
   it('enters the environment the way a password login does', () => {
     assert.match(loginLinkStep, /routeByEnvironments\(data\.csrfToken\)/);
+  });
+});
+
+describe('A spent or expired link has its own failure state (ETP-6735)', () => {
+  const invalidBranch = loginLinkStep.slice(loginLinkStep.indexOf('{linkInvalid ? (\n          <div'));
+
+  it('only LOGIN_LINK_INVALID switches to the failure state; other errors keep the retry', () => {
+    assert.match(loginLinkStep, /if \(err\?\.code === 'LOGIN_LINK_INVALID'\) \{\s*setState\('invalid'\);/);
+    assert.match(loginLinkStep, /setState\('failed'\)/);
+  });
+
+  it('replaces the success copy with its own title and explanation', () => {
+    assert.match(loginLinkStep, /linkInvalid \? 'onboardingLoginLinkInvalidTitle' : 'onboardingLoginLinkTitle'/);
+    assert.match(loginLinkStep, /linkInvalid \? 'onboardingLoginLinkInvalidDescription' : 'onboardingLoginLinkDescription'/);
+  });
+
+  it('drops the dead enter button and offers sign in first, then forgot password', () => {
+    const invalidButtons = invalidBranch.slice(0, invalidBranch.indexOf(') : ('));
+    assert.doesNotMatch(invalidButtons, /login-link-enter/);
+    assert.ok(invalidButtons.indexOf('login-link-go-to-login') < invalidButtons.indexOf('login-link-forgot-password'),
+      'sign in is the primary action');
+    assert.match(invalidButtons, /goToStep\('login', \{ view: 'forgot-password' \}\)/);
+  });
+
+  it('the login step opens on the forgot password view when asked to', () => {
+    assert.match(onboardingFlow, /const goToStep = useCallback\(\(stepId, options = \{\}\) => \{[\s\S]*?setStepOptions\(options\)/);
+    assert.match(onboardingFlow, /stepOptions=\{stepOptions\}/);
+    assert.match(loginStep, /stepOptions\?\.view === 'forgot-password' \? 'forgot-password' : 'login'/);
   });
 });
