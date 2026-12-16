@@ -13,7 +13,7 @@
  *
  * The header is row 1 (a flat table with one header row, which is what the templates that opt in render).
  */
-import JSZip from 'jszip';
+// jszip is loaded lazily inside applyXlsxSheetOptions so a missing install cannot stop the importing server from booting.
 
 /** Options the contract declares for the template file that rendered this Excel, or null when it declares none. */
 export function xlsxSheetOptionsFor(contract, templateFile) {
@@ -101,6 +101,7 @@ export function patchWorkbookXml(workbookXml, range) {
 export async function applyXlsxSheetOptions(buffer, options) {
   if (!options) return buffer;
   try {
+    const { default: JSZip } = await import('jszip');
     const zip = await JSZip.loadAsync(buffer);
     const sheetPath = Object.keys(zip.files).filter((n) => /^xl\/worksheets\/sheet\d+\.xml$/.test(n)).sort((a, b) => a.localeCompare(b, 'en', { numeric: true }))[0];
     if (!sheetPath) return buffer;

@@ -86,7 +86,7 @@ describe('server.js wiring (ETP-6711)', () => {
   });
   it('imports the shared module from cli/src, and the image can resolve its jszip from there', () => {
     assert.match(server, /from '\.\.\/\.\.\/cli\/src\/xlsx-sheet-options\.js'/);
-    assert.match(readFileSync(join(reportServer, 'Dockerfile'), 'utf8'), /ln -s \/app\/tools\/report-server\/node_modules \/app\/node_modules/);
+    assert.match(readFileSync(join(reportServer, 'Dockerfile'), 'utf8'), /ln -sfn \/app\/tools\/report-server\/node_modules \/app\/node_modules/);
     assert.ok(JSON.parse(readFileSync(join(reportServer, 'package.json'), 'utf8')).dependencies.jszip);
     assert.ok(JSON.parse(readFileSync(join(here, '..', 'package.json'), 'utf8')).dependencies.jszip, 'the published CLI declares jszip');
   });

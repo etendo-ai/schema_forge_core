@@ -22,7 +22,7 @@ COPY templates/ ./templates/
 COPY cli/src/ ./cli/src/
 # cli/src modules with a third-party import (xlsx-sheet-options.js -> jszip) resolve it from /app/node_modules; the only npm install
 # of this image is under tools/report-server, so expose it there.
-RUN ln -s /app/tools/report-server/node_modules /app/node_modules
+RUN ln -sfn /app/tools/report-server/node_modules /app/node_modules
 
 EXPOSE 3001
 
