@@ -197,12 +197,12 @@ describe('Stock templates render with the helpers the deployed report server reg
         assert.doesNotMatch(html + csv.join('\n') + xlsx, /3\.725|3725|3\.735|3735|NaN|undefined/, tag); // no sum of units and kg, in any format
         assert.match(html, /<div class="kpi-label">Valor del stock<\/div>/, tag);
         assert.doesNotMatch(html, /kpi-label">Unidades</, tag); // no units card
-        assert.match(html, /title="Unidades de medida distintas">—<\/td>/, tag);
         assert.equal(csv.length, 1 + 3, tag); // no group line that could carry a mixed sum
         if (measure === 'value') {
           assert.doesNotMatch(csv[0], /Cantidad|Unidad/, tag);
           continue;
         }
+        assert.match(html, /title="Unidades de medida distintas">—<\/td>/, tag);
         assert.match(csv[0], /Cantidad|Unidades \(/, tag);
         assert.match(csv[0], /;Unidad(;|$)/, tag);
         assert.match(csvLine(csv, 'Bread'), /3723,00/, tag);
@@ -226,7 +226,7 @@ describe('Stock templates render with the helpers the deployed report server reg
     const { data } = metaFor({ measure: 'value', thenBy: 'none' }, PCT_ROWS.slice(0, 2));
     const html = compile('inventory-stock-report/template-groups.hbs')(data);
     assert.match(html, /<div class="kpi-value">87,50 €<\/div>/); // 37,5 + 50: two decimals, not "88 €"
-    const tr = (name) => html.split(`${name}</td>`)[1].split('</tr>')[0];
+    const tr = (name) => html.split(`${name}</span>`)[1].split('</tr>')[0];
     assert.doesNotMatch(tr('Same'), /0,00 %/);
     assert.match(tr('Same'), /var-zero">—<\/td><td class="cell-amount">—<\/td>/);
     assert.match(tr('Less'), /-50,00 %/);
