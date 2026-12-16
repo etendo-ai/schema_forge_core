@@ -105,6 +105,7 @@ On `/render`, `resolveReportData` adds `meta.taxes = buildRenderTaxes(data, para
 - `taxViewRows(view, isOpen)` flattens the tree into `{ kind: 'side' | 'group' | 'invoice', key, depth, side, path, ... }` rows, children only under open groups (`path`: the titles of the row's groups, outermost first; a rate group's title is `21 %`). `buildRenderTaxes` adds `sideLabel` and `pathText` (`path` joined with ` › `) to every row, so the flat Excel / CSV sheets can name each row's side and groups; `taxGroupOpener(expanded)` builds `isOpen`; `taxGroupKeys(view)` lists every group key (expand all).
 - KPI labels: `labels.kpi_<id>`, or `labels.kpi_<id>_withholding` when `taxType` is `withholding` (`taxKpiLabel`). Side labels: `labels.salesReceipts` / `labels.purchasesPayments`.
 - The contract must **not** declare a parameter named `groupBy`: `resolveGrouping` would fold the rows. The grouping, search and sort are view state the screen sends to NEO as `groupBy`, `search`, `sort`, `sortDirection` (plus `taxIds`, `taxCategoryIds`).
+- Classic grouped reports (`resolveGrouping`, `groupBy` with a `groupByField`) order the groups by that field's value, case-insensitive; rows with no value (null, undefined or empty) form a group that always sorts after every named group (ETP-6711).
 
 Functional reference: `docs/generated-custom-windows/tax-report.md` in `etendo_schema_forge`.
 
