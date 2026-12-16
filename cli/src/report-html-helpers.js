@@ -384,6 +384,18 @@ export function createReportHelpers({ numberFormat } = {}) {
     return r === '' ? '' : r.toFixed(2);
   }
 
+  // ETP-6417 CP-34 — CSV / Excel text of a percentage with ONE decimal ("5.1", "0.0", "-12.3"), half away from zero, never
+  // "-0.0", '' when there is no value. No "%" sign: the column header says it. Mirrored in JSREPORT_HELPER_SOURCES.
+  function fixed1(value) {
+    if (value == null || value === '') return '';
+    var num = Number(value);
+    if (!isFinite(num)) return '';
+    var abs = Math.abs(num);
+    var shifted = Number(abs + 'e1');
+    var out = (isFinite(shifted) ? Math.round(shifted) : Math.round(abs * 10)) / 10;
+    return (num < 0 && out !== 0 ? -out : out).toFixed(1);
+  }
+
   return {
     isGroupBreak,
     resetGroupTracking,
@@ -414,6 +426,7 @@ export function createReportHelpers({ numberFormat } = {}) {
     round2,
     numCellType,
     fixed2,
+    fixed1,
     pctRatio,
     sheetName,
   };
@@ -719,6 +732,15 @@ const JSREPORT_HELPER_SOURCES = {
   fixed2: `function fixed2(value) {
   var r = round2(value);
   return r === '' ? '' : r.toFixed(2);
+}`,
+  fixed1: `function fixed1(value) {
+  if (value == null || value === '') return '';
+  var num = Number(value);
+  if (!isFinite(num)) return '';
+  var abs = Math.abs(num);
+  var shifted = Number(abs + 'e1');
+  var out = (isFinite(shifted) ? Math.round(shifted) : Math.round(abs * 10)) / 10;
+  return (num < 0 && out !== 0 ? -out : out).toFixed(1);
 }`,
   periodLabel: `function periodLabel(period, columns, locale, totalLabel) {
   if (!period) return '';

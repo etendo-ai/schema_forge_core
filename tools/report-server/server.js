@@ -34,6 +34,7 @@ import { hydrateDocumentBranding, resolveCompanyLogoDataUrl } from '../../cli/sr
 import { resolveReportSession, reportAuthErrorBody, assertReportOrgAccess, assertReportAccess } from '../../cli/src/report-auth.js';
 import { handleReportQuery, runReportSql, isChartTreeRender, isGroupsTreeRender, reportAccessId, invalidDateParam } from '../../cli/src/report-query.js';
 import { buildRenderGroupsTree, groupsTemplateFile } from '../../cli/src/report-groups.js';
+import { xlsxSheetOptionsFor, applyXlsxSheetOptions } from './xlsx-sheet-options.js';
 import { getSharedPool, withReportClient, closeSharedPool, abortOnClose, getRenderStatementTimeoutMs, ReportTimeoutError } from '../../cli/src/report-db.js';
 import { reportUpstreamError, reportUpstreamErrorBody } from '../../cli/src/report-upstream.js';
 import { buildPeriodMeta, normalizeCompareMode, maxPeriodBucketsFor } from '../../cli/src/report-periods.js';
@@ -629,7 +630,9 @@ async function renderReport(renderMatch, req, res) {
 
     const contentType = jsRes.headers.get('content-type') || 'text/html';
     const body = Buffer.from(await jsRes.arrayBuffer());
-    const buffer = withCsvBom(format, body);
+    // ETP-6711: an Excel whose template opts in (contract.xlsxSheet) gets a frozen header row and an autofilter.
+    const xlsxOptions = format === 'xlsx' ? xlsxSheetOptionsFor(contract, perFormatTemplatePath === templatePath ? perFormatTemplateFile : 'template.hbs') : null;
+    const buffer = xlsxOptions ? await applyXlsxSheetOptions(body, xlsxOptions) : withCsvBom(format, body);
     res.writeHead(200, { 'Content-Type': contentType });
     res.end(buffer);
 

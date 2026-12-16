@@ -37,13 +37,18 @@ const ROWS = [leaf('Alpha', 'Drinks', 'Water'), leaf('Alpha', 'Food', 'Cheese', 
 const contract = JSON.parse(HAVE ? read('inventory-stock-report/report-contract.json') : '{}');
 const params = { dateTo: '2026-12-01', compareDate: '2026-10-31', groupBy: 'warehouse', thenBy: 'category', measure: 'both' };
 
-function metaFor(over = {}, input = ROWS) {
+function metaFor(over = {}, input = ROWS, locale = 'es_ES') {
   const p = { ...params, ...over };
   // No compared date, no compared columns: the leaves then carry no reference either (the build infers a comparison from them).
   const leaves = p.compareDate ? input : input.map(({ qty_ref, unit_cost_ref, value_ref, ...rest }) => rest);
-  const { rows, meta } = buildRenderGroupsTree(leaves, p, contract, 'es_ES');
-  return { rows, data: { css: '', meta: { title: 'Stock', filters: [], params: p, locale: 'es_ES', labels: buildContractLabels(contract, 'es_ES'), isInteractive: false, ...meta }, rows } };
+  const { rows, meta } = buildRenderGroupsTree(leaves, p, contract, locale);
+  return { rows, data: { css: '', meta: { title: 'Stock', filters: [], params: p, locale, labels: buildContractLabels(contract, locale), isInteractive: false, ...meta }, rows } };
 }
+
+const csvOf = (data) => compile('inventory-stock-report/template-groups-csv.hbs')(data).trim().split('\n');
+const xlsxOf = (data) => compile('inventory-stock-report/template-groups-excel.hbs')(data);
+const csvLine = (lines, name) => lines.find((l) => l.split(/[;,]/)[2] === name);
+const xlsxRow = (xlsx, name) => xlsx.split('<tr>').find((r) => r.includes(`<td>${name}</td>`));
 
 describe('Stock templates render with the helpers the deployed report server registers (ETP-6417)', { skip: !HAVE && 'the functional repo artifacts are not next to this checkout (set SCHEMA_FORGE_ARTIFACTS)' }, () => {
   for (const measure of ['both', 'units', 'value']) {
@@ -62,7 +67,7 @@ describe('Stock templates render with the helpers the deployed report server reg
   });
 
   // CP-27: the cost shows on a product with no stock too (core ships its unit_cost); a product with no cost has none to show.
-  it('a product with no stock prints its cost in the PDF, CSV and Excel; one with no cost prints "—" / an empty cell; groups stay blank', () => {
+  it('a product with no stock prints its cost in the PDF, CSV and Excel; one with no cost prints "—" / an empty cell', () => {
     const zero = [
       leaf('Alpha', 'Food', 'Cheese', { qty: 0, value: 0, unit_cost: 2.5 }),
       leaf('Alpha', 'Food', 'Salt', { qty: 0, value: null, unit_cost: null }),
@@ -74,29 +79,66 @@ describe('Stock templates render with the helpers the deployed report server reg
     assert.match(row('Cheese'), /<td class="cell-amount">2,50<\/td>\s*<td class="cell-amount">0,00<\/td>/);
     assert.match(row('Salt'), /<td class="cell-amount">—<\/td>\s*<td class="cell-amount">0,00<\/td>/); // no stock is worth nothing, cost or not
     assert.match(row('Alpha'), /<td class="cell-amount"><\/td>/); // the group row: no cost
-    const csv = compile('inventory-stock-report/template-groups-csv.hbs')(data).split('\n');
-    assert.match(csv.find((l) => l.includes(',Cheese,')), /,0\.00,Unit,2\.50,0\.00$/);
-    assert.match(csv.find((l) => l.includes(',Salt,')), /,0\.00,Unit,,0\.00$/);
-    assert.match(csv.find((l) => l.startsWith('Alpha,0,Grupo')), /,Unit,,\d+\.00$/);
-    const xlsx = compile('inventory-stock-report/template-groups-excel.hbs')(data);
-    assert.match(xlsx, /<td>Unit<\/td><td data-cell-type="number">2\.5<\/td><td data-cell-type="number">0<\/td>/);
-    assert.match(xlsx, /<td>Unit<\/td><td data-cell-type="string"><\/td><td data-cell-type="number">0<\/td>/);
+    const csv = csvOf(data);
+    assert.equal(csvLine(csv, 'Cheese'), 'Alpha;SK-Cheese;Cheese;0,00;Unit;2,50;0,00');
+    assert.equal(csvLine(csv, 'Salt'), 'Alpha;SK-Salt;Salt;0,00;Unit;;0,00');
+    const xlsx = xlsxOf(data);
+    const num = (v) => `<td data-cell-type="number" data-cell-format-str="#,##0.00">${v}</td>`;
+    assert.ok(xlsxRow(xlsx, 'Cheese').includes(`<td>Unit</td>${num('2.5')}${num('0')}`));
+    assert.ok(xlsxRow(xlsx, 'Salt').includes(`<td>Unit</td><td data-cell-type="string" data-cell-format-str="#,##0.00"></td>${num('0')}`));
   });
 
-  it('the CSV and Excel groups templates render with a comparison, per measure', () => {
-    for (const measure of ['both', 'units', 'value']) {
-      const { data } = metaFor({ measure });
-      const csv = compile('inventory-stock-report/template-groups-csv.hbs')(data);
-      assert.match(csv.split('\n')[0], /^Grupo,Profundidad,Tipo,Código,Nombre,/);
-      assert.ok(csv.trim().split('\n').length >= 3);
-      const xlsx = compile('inventory-stock-report/template-groups-excel.hbs')(data);
-      assert.match(xlsx, /<th>Grupo<\/th>/);
-      assert.doesNotMatch(xlsx, /NaN/);
-    }
+  // The CSV and the Excel are FLAT (ETP-6417 CP-34): one row per warehouse x product, no group rows, no Total row, whatever is open.
+  const FLAT_CASES = [ // [measure, compareDate, columns]
+    ['both', '2026-10-31', 13], ['units', '2026-10-31', 7], ['value', '2026-10-31', 7],
+    ['both', '', 7], ['units', '', 5], ['value', '', 4],
+  ];
+  for (const [measure, compareDate, columns] of FLAT_CASES) {
+    it(`flat CSV and Excel, measure ${measure}, ${compareDate ? 'with' : 'without'} a comparison: ${columns} columns, one row per product, no group or Total rows`, () => {
+      const { data } = metaFor({ measure, compareDate });
+      const csv = csvOf(data);
+      assert.equal(csv.length, 1 + 3, 'a header and the 3 products, nothing else');
+      for (const line of csv) assert.equal(line.split(';').length, columns, line);
+      assert.match(csv[0], /^Almacén;Código;Producto;/);
+      assert.doesNotMatch(csv.join('\n'), /Profundidad|Tipo|Nombre|Grupo|NaN|undefined/);
+      assert.doesNotMatch(csv.slice(1).join('\n'), /Total/); // no Total line
+      const xlsx = xlsxOf(data);
+      assert.equal((xlsx.match(/<tr>/g) || []).length, 1 + 3); // one header row (the autofilter's range) and the products
+      assert.equal((xlsx.match(/<th /g) || []).length, columns);
+      assert.equal((xlsx.match(/<th style="width: \d+px">/g) || []).length, columns); // every column has its width
+      assert.match(xlsx, /<th style="width: 180px">Almacén<\/th>/);
+      assert.doesNotMatch(xlsx, /NaN|undefined|Profundidad/);
+    });
+  }
+
+  it('the compared headers carry their dates and the cost header is the new "Coste comparado"', () => {
+    const { data } = metaFor({ measure: 'both' });
+    const labels = data.meta.labels;
+    const head = csvOf(data)[0].split(';');
+    assert.deepEqual(head.slice(3), [
+      labels.groupsUom, `${labels.groupsUnits} (01/12/2026)`, `${labels.groupsUnitsRef} (31/10/2026)`, labels.groupsUnitsVar,
+      `${labels.groupsAvgCost} (01/12/2026)`, `${labels.groupsAvgCostRef} (31/10/2026)`,
+      `${labels.groupsValue} (01/12/2026)`, `${labels.groupsValueRef} (31/10/2026)`, labels.groupsValueVar, 'Var. % valor',
+    ]);
+    assert.equal(labels.groupsAvgCostRef, 'Coste comparado');
+    assert.ok(xlsxOf(data).includes('<th style="width: 140px">Coste comparado (31/10/2026)</th>'));
+  });
+
+  it('the first column is the category when the first grouping level is the category', () => {
+    const { data } = metaFor({ groupBy: 'category', thenBy: 'none', measure: 'value', compareDate: '' });
+    const csv = csvOf(data);
+    assert.match(csv[0], /^Categoría;Código;Producto;/);
+    assert.equal(csv.filter((l) => l.startsWith('Drinks;SK-Water;Water;')).length, 2); // Alpha and Beta stock of the same product
+    assert.ok(xlsxOf(data).includes('<th style="width: 180px">Categoría</th>'));
+  });
+
+  it('the export labels of the old grouped layout are gone from the contract', () => {
+    for (const key of ['hdrGroup', 'hdrDepth', 'hdrType', 'hdrName', 'groupsTypeGroup', 'groupsTypeProduct']) assert.equal(contract.labels[key], undefined, key);
+    for (const key of ['hdrWarehouse', 'hdrCategory', 'hdrCode', 'hdrProduct', 'groupsAvgCostRef']) assert.ok(contract.labels[key], key);
   });
 
   // CP-26: 3.723 units + 2,5 kg must never print as 3.725,5; every format reads the node's `uom` core computed.
-  it('a group that mixes units of measure prints "—" / nothing for its quantity in the PDF, CSV and Excel, and its value still sums', () => {
+  it('units of measure are never summed: the PDF prints "—" for a mixed group, the flat CSV and Excel keep each product in its own unit', () => {
     const mixed = [
       leaf('Alpha', 'Food', 'Bread', { uom: 'Unit', qty: 3723, value: 3723, unit_cost: 1, qty_ref: 1, value_ref: 1 }),
       leaf('Alpha', 'Food', 'Cheese', { uom: 'Kg', qty: 2.5, value: 25, unit_cost: 10, qty_ref: 1, value_ref: 10 }),
@@ -106,50 +148,65 @@ describe('Stock templates render with the helpers the deployed report server reg
       for (const measure of ['both', 'units', 'value']) {
         const { data } = metaFor({ measure, compareDate, thenBy: 'none' }, mixed);
         const html = compile('inventory-stock-report/template-groups.hbs')(data);
-        const csv = compile('inventory-stock-report/template-groups-csv.hbs')(data);
-        const xlsx = compile('inventory-stock-report/template-groups-excel.hbs')(data);
+        const csv = csvOf(data);
+        const xlsx = xlsxOf(data);
         const tag = `${measure}/${compareDate || 'no compare'}`;
-        assert.doesNotMatch(html + csv + xlsx, /3\.725|3725|3\.735|3735|NaN|undefined/, tag); // no sum of units and kg, in any format
+        assert.doesNotMatch(html + csv.join('\n') + xlsx, /3\.725|3725|3\.735|3735|NaN|undefined/, tag); // no sum of units and kg, in any format
         assert.match(html, /<div class="kpi-label">Valor del stock<\/div>/, tag);
         assert.doesNotMatch(html, /kpi-label">Unidades</, tag); // no units card
+        assert.match(html, /title="Unidades de medida distintas">—<\/td>/, tag);
+        assert.equal(csv.length, 1 + 3, tag); // no group line that could carry a mixed sum
         if (measure === 'value') {
-          assert.doesNotMatch(csv.split('\n')[0], /Cantidad|Unidad/, tag);
+          assert.doesNotMatch(csv[0], /Cantidad|Unidad/, tag);
           continue;
         }
-        assert.match(csv.split('\n')[0], /Cantidad|Unidades \(/, tag);
-        assert.match(csv.split('\n')[0], /,Unidad(,|$)/, tag);
-        const alpha = csv.split('\n').find((l) => l.startsWith('Alpha,0,Grupo'));
-        assert.ok(alpha, tag);
-        // Core's node for Almacén Alpha mixes Unit and Kg: empty quantity and unit; the sibling product rows keep theirs.
-        assert.match(csv, /Bread,3723\.00,(?:[-\d.]*,)*Unit/, tag);
-        assert.match(csv, /Cheese,2\.50,(?:[-\d.]*,)*Kg/, tag);
-        if (measure === 'both') assert.match(alpha, /,,,3748\.00/, tag);
-        assert.match(html, /title="Unidades de medida distintas">—<\/td>/, tag);
-        assert.match(xlsx, /<th>Unidad<\/th>/, tag);
+        assert.match(csv[0], /Cantidad|Unidades \(/, tag);
+        assert.match(csv[0], /;Unidad(;|$)/, tag);
+        assert.match(csvLine(csv, 'Bread'), /3723,00/, tag);
+        assert.match(csvLine(csv, 'Bread'), /;Unit(;|$)/, tag);
+        assert.match(csvLine(csv, 'Cheese'), /2,50/, tag);
+        assert.match(csvLine(csv, 'Cheese'), /;Kg(;|$)/, tag);
+        assert.match(xlsx, /<th style="width: 70px">Unidad<\/th>/, tag);
+        assert.ok(xlsxRow(xlsx, 'Cheese').includes('<td>Kg</td>'), tag);
       }
     }
   });
 
-  // QA 2026-12-04: the headline value keeps its decimals, and a zero change is "—" in Var. % as in Var. (non-zero cases unchanged).
-  it('the PDF headline card keeps the cents and a zero change has no % in any format, while a real change keeps its %', () => {
-    const rows = [
-      leaf('Alpha', 'Food', 'Same', { qty: 10, value: 37.5, unit_cost: 3.75, qty_ref: 10, value_ref: 37.5 }),
-      leaf('Alpha', 'Food', 'Less', { qty: 5, value: 50, unit_cost: 10, qty_ref: 10, value_ref: 100 }),
-    ];
-    for (const measure of ['units', 'value']) {
-      const { data } = metaFor({ measure, thenBy: 'none' }, rows);
-      const html = compile('inventory-stock-report/template-groups.hbs')(data);
-      assert.match(html, /<div class="kpi-value">87,50 €<\/div>/); // 37,5 + 50: two decimals, not "88 €"
-      const tr = (name) => html.split(`${name}</td>`)[1].split('</tr>')[0];
-      assert.doesNotMatch(tr('Same'), /0,00 %/, measure);
-      assert.match(tr('Same'), /var-zero">—<\/td><td class="cell-amount">—<\/td>/, measure);
-      assert.match(tr('Less'), /-50,00 %/, measure); // a real change keeps its signed %
-      const csv = compile('inventory-stock-report/template-groups-csv.hbs')(data).split('\n');
-      assert.doesNotMatch(csv.find((l) => l.includes(',Same,')), /,0$/, measure); // no "0" % for no change
-      assert.match(csv.find((l) => l.includes(',Less,')), /-50(,|$)/, measure);
-      const xlsx = compile('inventory-stock-report/template-groups-excel.hbs')(data);
-      assert.match(xlsx, /<td data-cell-type="string"><\/td>/, measure);
-    }
+  // QA 2026-12-04, CP-34: the PDF keeps the cents and "—" for no change; the CSV / Excel print "Var. % valor" as a plain number with
+  // ONE decimal (0.0 for no change, a real change signed, empty when the compared value is 0).
+  const PCT_ROWS = [
+    leaf('Alpha', 'Food', 'Same', { qty: 10, value: 37.5, unit_cost: 3.75, qty_ref: 10, value_ref: 37.5 }),
+    leaf('Alpha', 'Food', 'Less', { qty: 5, value: 50, unit_cost: 10, qty_ref: 10, value_ref: 100 }),
+    leaf('Alpha', 'Food', 'Fresh', { qty: 1, value: 5, unit_cost: 5, qty_ref: 0, value_ref: 0 }),
+  ];
+  it('the PDF headline card keeps the cents and a zero change has no % there, while a real change keeps its %', () => {
+    const { data } = metaFor({ measure: 'value', thenBy: 'none' }, PCT_ROWS.slice(0, 2));
+    const html = compile('inventory-stock-report/template-groups.hbs')(data);
+    assert.match(html, /<div class="kpi-value">87,50 €<\/div>/); // 37,5 + 50: two decimals, not "88 €"
+    const tr = (name) => html.split(`${name}</td>`)[1].split('</tr>')[0];
+    assert.doesNotMatch(tr('Same'), /0,00 %/);
+    assert.match(tr('Same'), /var-zero">—<\/td><td class="cell-amount">—<\/td>/);
+    assert.match(tr('Less'), /-50,00 %/);
+  });
+
+  const PCT_CASES = [ // [row, csv Var. % valor (es_ES), Excel cell type, Excel text]
+    ['Same', '0,0', 'number', '0.0'],
+    ['Less', '-50,0', 'number', '-50.0'],
+    ['Fresh', '', 'string', ''], // nothing to compare against: empty, not 0.0
+  ];
+  for (const [name, csvPct, cellType, text] of PCT_CASES) {
+    it(`Var. % valor of ${name}: CSV "${csvPct}", Excel ${cellType} "${text}"`, () => {
+      const { data } = metaFor({ measure: 'value', thenBy: 'none' }, PCT_ROWS);
+      assert.equal(csvLine(csvOf(data), name).split(';').pop(), csvPct);
+      const cells = [...xlsxRow(xlsxOf(data), name).matchAll(/<td data-cell-type="(\w+)" data-cell-format-str="0\.0">([^<]*)<\/td>/g)];
+      assert.deepEqual(cells.map((m) => [m[1], m[2]]), [[cellType, text]]);
+    });
+  }
+
+  it('an English render uses "," and "." in the CSV: whole line, signed one-decimal percentage', () => {
+    const { data } = metaFor({ measure: 'value', thenBy: 'none' }, PCT_ROWS, 'en_US');
+    assert.equal(csvLine(csvOf(data), 'Less'), 'Alpha,SK-Less,Less,50.00,100.00,-50.00,-50.0');
+    assert.equal(csvLine(csvOf(data), 'Same'), 'Alpha,SK-Same,Same,37.50,37.50,0.00,0.0');
   });
 
   it('the movements and document drill templates render their rows', () => {
@@ -165,6 +222,7 @@ describe('Stock templates render with the helpers the deployed report server reg
   it('every helper a Stock template calls is registered by core', () => {
     const hb = Handlebars.create();
     const registered = new Set(Object.keys(registerReportHelpers(hb, '')));
+    assert.ok(registered.has('fixed1')); // the CSV / Excel Var. % valor
     const builtins = new Set(['if', 'unless', 'each', 'with', 'lookup', 'else', 'log']);
     for (const rel of ['inventory-stock-report/template-groups.hbs', 'inventory-stock-report/template-groups-csv.hbs', 'inventory-stock-report/template-groups-excel.hbs', 'inventory-stock-movements/template.hbs', 'inventory-stock-document/template.hbs']) {
       const src = read(rel).replace(/\{\{!--[\s\S]*?--\}\}/g, '');

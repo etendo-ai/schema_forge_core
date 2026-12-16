@@ -11,6 +11,7 @@ RUN npm install --production
 # Switch back to repo root and copy the rest of the tree
 WORKDIR /app
 COPY tools/report-server/server.js ./tools/report-server/server.js
+COPY tools/report-server/xlsx-sheet-options.js ./tools/report-server/xlsx-sheet-options.js
 COPY artifacts/ ./artifacts/
 COPY templates/ ./templates/
 # The whole directory, not a per-file list. server.js imports 6 modules from
