@@ -185,7 +185,7 @@ const publicPeriod = ({ idx, dateFrom, dateTo, partial }) => ({ idx, dateFrom, d
  * view folds on screen; `accountLevel` is only its initial expansion), with
  * variation; a listing report returns its rows as they come.
  */
-export function buildQueryResponse(contract, params, { rows, openingRows, operandRows, periodRows, periodSpec }) {
+export function buildQueryResponse(contract, params, { rows, openingRows, operandRows, periodRows, periodSpec, locale }) {
   if (isChartTree(contract)) {
     // ETP-6084: the chart-of-accounts tree with 4 amounts per row, totals and the balance check.
     const periods = periodSpec?.periods;
@@ -195,7 +195,7 @@ export function buildQueryResponse(contract, params, { rows, openingRows, operan
     });
     return { kind: 'tree', ...tree, ...(periodSpec ? { periods: periods.map(publicPeriod), hiddenCount: periodSpec.hiddenCount } : {}) };
   }
-  if (isGroupsTree(contract)) return buildGroupsQueryAnswer(rows, params, contract);
+  if (isGroupsTree(contract)) return buildGroupsQueryAnswer(rows, params, contract, locale);
   if (periodSpec && contract.sql.operandsQuery !== undefined) {
     // ETP-6239: one column per period. `cells[]` and the per-mode `visible` / `parentIds` come back in EVERY mode (Total too).
     const tree = buildPeriodAccountTree(rows, operandRows, periodRows, {
@@ -363,7 +363,7 @@ export async function handleReportQuery({ reportId, headers, method, body = {} }
         return { status: 200, body: Array.isArray(split) ? { kind: 'split', rows: split } : { kind: 'split', ...split } };
       }
       const result = await runReportSql(db, contract, { ...ctx, limit, chartTree: isChartTree(contract) });
-      return { status: 200, body: buildQueryResponse(contract, params, result) };
+      return { status: 200, body: buildQueryResponse(contract, params, { ...result, locale: body.locale }) };
     };
     if (sharedPool) {
       releaseSlot = await acquireTenantSlot(session.clientId, signal);
