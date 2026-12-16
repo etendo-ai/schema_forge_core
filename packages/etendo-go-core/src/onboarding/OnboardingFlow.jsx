@@ -99,10 +99,15 @@ export function OnboardingFlow({ steps = [], config = {} }) {
    */
   const owesEmailConfirmation = (account) => Boolean(account?.emailVerificationPending);
 
+  // Options the last goToStep() handed to the step it opened, e.g. `{ view: 'forgot-password' }`
+  // for LoginStep (ETP-6735). A step reads them once, on mount.
+  const [stepOptions, setStepOptions] = useState({});
+
   // Helper to jump to a specific step by id
-  const goToStep = useCallback((stepId) => {
+  const goToStep = useCallback((stepId, options = {}) => {
     const idx = steps.findIndex(s => s.id === stepId);
     if (idx !== -1) {
+      setStepOptions(options);
       setStepIndex(idx);
     }
   }, [steps]);
@@ -541,6 +546,7 @@ export function OnboardingFlow({ steps = [], config = {} }) {
       onBack={handleBack}
       onChange={handleStepDataChange}
       goToStep={goToStep}
+      stepOptions={stepOptions}
       // ETP-4576: `token`/`setToken` are kept as the prop names for step
       // components (LoginStep/RegisterStep/EnvSelectStep/SetupProgressStep)
       // so this cycle doesn't have to migrate all of them at once — they now
