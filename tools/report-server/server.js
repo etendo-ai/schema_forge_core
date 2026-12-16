@@ -34,7 +34,7 @@ import { hydrateDocumentBranding, resolveCompanyLogoDataUrl } from '../../cli/sr
 import { resolveReportSession, reportAuthErrorBody, assertReportOrgAccess, assertReportAccess } from '../../cli/src/report-auth.js';
 import { handleReportQuery, runReportSql, isChartTreeRender, isGroupsTreeRender, reportAccessId, invalidDateParam } from '../../cli/src/report-query.js';
 import { buildRenderGroupsTree, groupsTemplateFile } from '../../cli/src/report-groups.js';
-import { xlsxSheetOptionsFor, applyXlsxSheetOptions } from './xlsx-sheet-options.js';
+import { xlsxSheetOptionsFor, applyXlsxSheetOptions } from '../../cli/src/xlsx-sheet-options.js';
 import { getSharedPool, withReportClient, closeSharedPool, abortOnClose, getRenderStatementTimeoutMs, ReportTimeoutError } from '../../cli/src/report-db.js';
 import { reportUpstreamError, reportUpstreamErrorBody } from '../../cli/src/report-upstream.js';
 import { buildPeriodMeta, normalizeCompareMode, maxPeriodBucketsFor } from '../../cli/src/report-periods.js';

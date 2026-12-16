@@ -11,7 +11,6 @@ RUN npm install --production
 # Switch back to repo root and copy the rest of the tree
 WORKDIR /app
 COPY tools/report-server/server.js ./tools/report-server/server.js
-COPY tools/report-server/xlsx-sheet-options.js ./tools/report-server/xlsx-sheet-options.js
 COPY artifacts/ ./artifacts/
 COPY templates/ ./templates/
 # The whole directory, not a per-file list. server.js imports 6 modules from
@@ -21,6 +20,9 @@ COPY templates/ ./templates/
 # ERR_MODULE_NOT_FOUND, never reaching a single request. It is invisible while
 # developing, because a dev machine has the whole repository on disk.
 COPY cli/src/ ./cli/src/
+# cli/src modules with a third-party import (xlsx-sheet-options.js -> jszip) resolve it from /app/node_modules; the only npm install
+# of this image is under tools/report-server, so expose it there.
+RUN ln -s /app/tools/report-server/node_modules /app/node_modules
 
 EXPOSE 3001
 

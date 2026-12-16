@@ -6,7 +6,8 @@
  * the table's range, plus the `_xlnm._FilterDatabase` defined name Excel writes next to every autofilter. Pure over a Buffer
  * (jszip is the only dependency), so it is testable without a jsreport container.
  *
- * Opt-in per TEMPLATE FILE through the report contract, so no other report or template changes:
+ * Shared by BOTH render paths (the deployed report-server and the dev plugin report-api.js, which loads it through loadReportCli),
+ * so the two cannot drift (ETP-4898). Opt-in per TEMPLATE FILE through the report contract, so no other report or template changes:
  *
  *   "xlsxSheet": { "template-groups-excel.hbs": { "autoFilter": true, "freezeHeaderRow": true } }
  *

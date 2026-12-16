@@ -1,4 +1,4 @@
-// @covers tools/report-server/xlsx-sheet-options.js
+// @covers cli/src/xlsx-sheet-options.js
 // @covers tools/report-server/server.js
 /**
  * ETP-6711 — the opt-in frozen header row + autofilter the Stock groups Excel gets after jsreport renders it. Built on a minimal
@@ -10,7 +10,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import JSZip from 'jszip';
-import { xlsxSheetOptionsFor, applyXlsxSheetOptions, patchSheetXml, sheetRange } from '../xlsx-sheet-options.js';
+import { xlsxSheetOptionsFor, applyXlsxSheetOptions, patchSheetXml, sheetRange } from '../src/xlsx-sheet-options.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const SHEET = (extra = '', views = '<sheetViews><sheetView workbookViewId="0"/></sheetViews>') =>
@@ -78,13 +78,16 @@ describe('applyXlsxSheetOptions (ETP-6711)', () => {
 });
 
 describe('server.js wiring (ETP-6711)', () => {
-  const server = readFileSync(join(here, '..', 'server.js'), 'utf8');
+  const reportServer = join(here, '..', '..', 'tools', 'report-server');
+  const server = readFileSync(join(reportServer, 'server.js'), 'utf8');
   it('post-processes only an xlsx render, keyed by the template file that rendered it', () => {
     assert.match(server, /format === 'xlsx' \? xlsxSheetOptionsFor\(contract, perFormatTemplatePath === templatePath \? perFormatTemplateFile : 'template\.hbs'\) : null/);
     assert.match(server, /xlsxOptions \? await applyXlsxSheetOptions\(body, xlsxOptions\) : withCsvBom\(format, body\)/);
   });
-  it('ships the module and its dependency in the report-server image', () => {
-    assert.match(readFileSync(join(here, '..', 'Dockerfile'), 'utf8'), /COPY tools\/report-server\/xlsx-sheet-options\.js/);
-    assert.ok(JSON.parse(readFileSync(join(here, '..', 'package.json'), 'utf8')).dependencies.jszip);
+  it('imports the shared module from cli/src, and the image can resolve its jszip from there', () => {
+    assert.match(server, /from '\.\.\/\.\.\/cli\/src\/xlsx-sheet-options\.js'/);
+    assert.match(readFileSync(join(reportServer, 'Dockerfile'), 'utf8'), /ln -s \/app\/tools\/report-server\/node_modules \/app\/node_modules/);
+    assert.ok(JSON.parse(readFileSync(join(reportServer, 'package.json'), 'utf8')).dependencies.jszip);
+    assert.ok(JSON.parse(readFileSync(join(here, '..', 'package.json'), 'utf8')).dependencies.jszip, 'the published CLI declares jszip');
   });
 });
