@@ -9,6 +9,7 @@ import { strict as assert } from 'node:assert';
 
 import {
   buildGroupedTree, buildRenderGroupsTree, buildGroupsQueryAnswer, groupsOptions, groupsTemplateFile, renderVariation, resolveGroupLevels,
+  NO_HISTORY_GROUP_ID,
 } from '../src/report-groups.js';
 
 const leaf = (warehouse, category, product, extra = {}) => ({
@@ -342,6 +343,127 @@ describe('buildGroupedTree — unit of measure', () => {
     assert.equal(printed.find((r) => r.type === 'group' && r.name === 'A').uom, null);
     assert.equal(meta.groupsTotals.uom, null);
     assert.equal(meta.groupsItems.find((r) => r.product_name === 'Cheese').uom, 'Kg');
+  });
+});
+
+// ETP-6711 — a stockable product that never had a stock movement: a leaf with no warehouse, qty 0 and no value.
+describe('buildGroupedTree — products with no stock history (ETP-6711)', () => {
+  const never = (product, extra = {}) => ({
+    warehouse_id: '', warehouse_name: '', category_id: 'c-Drinks', category_name: 'Drinks',
+    product_id: `p-${product}`, product_value: `SK-${product}`, product_name: product, uom: 'Unit',
+    qty: 0, unit_cost: null, value: null, no_history: true, ...extra,
+  });
+  const WITH_NEVER = [...ROWS, never('Ghost')];
+  const noHistoryGroup = (tree) => tree.rows.filter((r) => r.type === 'group' && r.noHistory);
+
+  for (const [value, expected] of [[true, true], ['t', true], ['true', true], [1, true], ['1', true], [false, false], ['f', false], [undefined, false]]) {
+    it(`no_history ${JSON.stringify(value)} ${expected ? 'is' : 'is not'} a product with no history`, () => {
+      const [item] = buildGroupedTree([never('X', { no_history: value, qty: 3, value: 6 })], { groupBy: 'none' }).rows;
+      assert.equal(item.noHistory, expected);
+    });
+  }
+
+  it('warehouse level: one synthetic group named from the contract labels, with its note, that holds the never-moved products', () => {
+    const contract = { labels: { groupsNoHistory: { es_ES: 'Sin historial' }, groupsNoHistoryNote: { es_ES: 'Nunca se movieron' } } };
+    const tree = buildGroupedTree(WITH_NEVER, groupsOptions(contract, { groupBy: 'warehouse' }, 'es_ES'));
+    const [group] = noHistoryGroup(tree);
+    assert.deepEqual([group.name, group.note, group.node_id, group.id], ['Sin historial', 'Nunca se movieron', `warehouse:${NO_HISTORY_GROUP_ID}`, NO_HISTORY_GROUP_ID]);
+    assert.deepEqual(tree.rows.filter((r) => r.parentId === group.node_id).map((r) => [r.name, r.showWarehouse, r.noHistory]), [['Ghost', false, true]]);
+    assert.deepEqual([group.qty, group.value, group.itemCount], [0, null, 1]);
+  });
+
+  it('falls back to the built-in text of the language, English when the language is unknown, when the labels are missing', () => {
+    const nameOf = (locale) => noHistoryGroup(buildGroupedTree(WITH_NEVER, groupsOptions({}, { groupBy: 'warehouse' }, locale)))[0];
+    assert.deepEqual([nameOf('es_ES').name, nameOf('es_ES').note], ['Sin historial de stock', 'Nunca tuvieron entradas ni salidas en ningún almacén']);
+    assert.deepEqual([nameOf('en_US').name, nameOf('fr_FR').name], ['No stock history', 'No stock history']);
+  });
+
+  for (const sortBy of ['name', 'qty', 'value']) {
+    for (const sortDir of ['asc', 'desc']) {
+      it(`is always the last group at its level (sortBy ${sortBy}, ${sortDir}), first level and second level`, () => {
+        const first = buildGroupedTree(WITH_NEVER, { groupBy: 'warehouse', sortBy, sortDir }).rows.filter((r) => r.type === 'group');
+        assert.equal(first.at(-1).noHistory, true);
+        assert.equal(first.filter((g) => g.noHistory).length, 1);
+        // Second level: one per parent. Alpha and Zeta never hold it, so only the top-level one exists here.
+        const two = buildGroupedTree(WITH_NEVER, { groupBy: 'category', thenBy: 'warehouse', sortBy, sortDir }).rows;
+        const drinks = two.find((r) => r.type === 'group' && r.name === 'Drinks');
+        const kids = two.filter((r) => r.type === 'group' && r.parentId === drinks.node_id);
+        assert.equal(kids.at(-1).noHistory, true);
+        assert.equal(kids.length, 3);
+      });
+    }
+  }
+
+  it('second level: each parent gets its own synthetic group, node ids stay unique', () => {
+    const rows = [leaf('A', 'Drinks', 'Water'), leaf('A', 'Food', 'Cheese'), never('Ghost'), never('Phantom', { category_id: 'c-Food', category_name: 'Food' })];
+    const tree = buildGroupedTree(rows, { groupBy: 'category', thenBy: 'warehouse' });
+    const synthetic = tree.rows.filter((r) => r.noHistory && r.type === 'group');
+    assert.deepEqual(synthetic.map((g) => g.parentId).sort(), ['category:c-Drinks', 'category:c-Food']);
+    assert.equal(new Set(tree.rows.map((r) => r.node_id)).size, tree.rows.length);
+  });
+
+  it('under category / product / none groupings the item stays in place with noHistory and no warehouse name', () => {
+    for (const groupBy of ['category', 'product', 'none']) {
+      const tree = buildGroupedTree(WITH_NEVER, { groupBy });
+      assert.equal(noHistoryGroup(tree).length, 0, groupBy);
+      const ghost = tree.rows.find((r) => r.type === 'item' && r.product_name === 'Ghost');
+      assert.deepEqual([ghost.noHistory, ghost.showWarehouse], [true, false], groupBy);
+    }
+    const drinks = buildGroupedTree(WITH_NEVER, { groupBy: 'category' }).rows.find((r) => r.type === 'group' && r.name === 'Drinks');
+    assert.equal(drinks.noHistory, undefined); // only the synthetic warehouse group is flagged
+  });
+
+  it('mergeByProduct (category-only) keeps noHistory only when the product has that one leaf, and a real product is not flagged', () => {
+    const items = buildGroupedTree(WITH_NEVER, { groupBy: 'category' }).rows.filter((r) => r.type === 'item');
+    assert.deepEqual(items.map((r) => [r.product_name, r.noHistory]).sort(), [['Beer', false], ['Cheese', false], ['Ghost', true], ['Water', false]]);
+  });
+
+  it('a never-moved kg product does not turn a "Unit" group total into mixed', () => {
+    const rows = [leaf('A', 'Drinks', 'Water'), never('Flour', { uom: 'Kg' })];
+    const tree = buildGroupedTree(rows, { groupBy: 'category' });
+    assert.equal(tree.rows.find((r) => r.type === 'group').uom, 'Unit');
+    assert.equal(tree.totals.uom, 'Unit');
+  });
+
+  it('KPIs: each never-moved product once, inside productCount and productsWithoutStock; Ref null without a comparison', () => {
+    const rows = [...ROWS, never('Ghost'), never('Phantom')];
+    const plain = buildGroupedTree(rows, { groupBy: 'warehouse' }).kpis;
+    assert.deepEqual([plain.productCount, plain.productsWithoutStock, plain.productsNoHistory, plain.productsNoHistoryRef], [5, 3, 2, null]);
+    const cmp = buildGroupedTree(rows, { groupBy: 'warehouse', compare: true }).kpis;
+    assert.deepEqual([cmp.productsNoHistory, cmp.productsNoHistoryRef], [2, 2]);
+  });
+
+  it('in_report false: no row and no totals, no synthetic group, but still counted in the KPIs', () => {
+    const rows = [...ROWS, never('Hidden', { in_report: false })];
+    const tree = buildGroupedTree(rows, { groupBy: 'warehouse' });
+    assert.equal(noHistoryGroup(tree).length, 0);
+    assert.ok(!tree.rows.some((r) => r.name === 'Hidden'));
+    assert.equal(tree.totals.itemCount, ROWS.length);
+    assert.deepEqual([tree.kpis.productsNoHistory, tree.kpis.productCount], [1, 4]);
+  });
+
+  it('value and cost stay null, never NaN or 0, in the leaf, the group and the totals; variations are null', () => {
+    const tree = buildGroupedTree([never('Ghost')], { groupBy: 'warehouse', compare: true });
+    for (const r of [...tree.rows, tree.totals]) {
+      assert.deepEqual([r.value, r.valueVariation, r.valueVariationPct], [null, null, null]);
+    }
+    assert.equal(tree.rows[1].unit_cost, null);
+    assert.deepEqual([tree.rows[1].qty, tree.rows[1].qty_ref], [0, 0]);
+  });
+
+  it('all products without history: a single synthetic group; empty catalog: no group at all', () => {
+    const tree = buildGroupedTree([never('A'), never('B')], { groupBy: 'warehouse' });
+    assert.deepEqual(tree.rows.map((r) => [r.type, r.noHistory === true]), [['group', true], ['item', true], ['item', true]]);
+    assert.deepEqual([tree.kpis.productCount, tree.kpis.productsNoHistory, tree.kpis.productsWithStock], [2, 2, 0]);
+    assert.equal(noHistoryGroup(buildGroupedTree([], { groupBy: 'warehouse' })).length, 0);
+  });
+
+  it('the render tree carries noHistory, the note and the KPI fields to the templates', () => {
+    const { rows, meta } = buildRenderGroupsTree(WITH_NEVER, { groupBy: 'warehouse' }, {}, 'es_ES');
+    const group = rows.find((r) => r.type === 'group' && r.noHistory);
+    assert.deepEqual([group.name, typeof group.note], ['Sin historial de stock', 'string']);
+    assert.deepEqual([meta.groupsKpis.productsNoHistory, meta.groupsKpis.productsNoHistoryRef], [1, null]);
+    assert.equal(meta.groupsItems.find((r) => r.product_name === 'Ghost').noHistory, true);
   });
 });
 
