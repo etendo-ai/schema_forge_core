@@ -81,8 +81,10 @@ describe('server.js wiring (ETP-6711)', () => {
   const reportServer = join(here, '..', '..', 'tools', 'report-server');
   const server = readFileSync(join(reportServer, 'server.js'), 'utf8');
   it('post-processes only an xlsx render, keyed by the template file that rendered it', () => {
-    assert.match(server, /format === 'xlsx' \? xlsxSheetOptionsFor\(contract, perFormatTemplatePath === templatePath \? perFormatTemplateFile : 'template\.hbs'\) : null/);
-    assert.match(server, /xlsxOptions \? await applyXlsxSheetOptions\(body, xlsxOptions\) : withCsvBom\(format, body\)/);
+    assert.match(server, /format === 'xlsx' \? xlsxSheetOptionsFor\(contract, templateFile\) : null/);
+    assert.match(server, /xlsxOptions \? applyXlsxSheetOptions\(body, xlsxOptions\) : withCsvBom\(format, body\)/);
+    assert.match(server, /finalizeRenderedBody\(format, body, contract, xlsxTemplateFile\)/);
+    assert.match(server, /perFormatPath === defaultPath\) return perFormatFile;\s*return 'template\.hbs'/);
   });
   it('imports the shared module from cli/src, and the image can resolve its jszip from there', () => {
     assert.match(server, /from '\.\.\/\.\.\/cli\/src\/xlsx-sheet-options\.js'/);

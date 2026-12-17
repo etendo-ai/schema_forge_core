@@ -388,11 +388,11 @@ export function createReportHelpers({ numberFormat } = {}) {
   // "-0.0", '' when there is no value. No "%" sign: the column header says it. Mirrored in JSREPORT_HELPER_SOURCES.
   function fixed1(value) {
     if (value == null || value === '') return '';
-    var num = Number(value);
+    const num = Number(value);
     if (!isFinite(num)) return '';
-    var abs = Math.abs(num);
-    var shifted = Number(abs + 'e1');
-    var out = (isFinite(shifted) ? Math.round(shifted) : Math.round(abs * 10)) / 10;
+    const abs = Math.abs(num);
+    const shifted = Number(abs + 'e1');
+    const out = (isFinite(shifted) ? Math.round(shifted) : Math.round(abs * 10)) / 10;
     return (num < 0 && out !== 0 ? -out : out).toFixed(1);
   }
 

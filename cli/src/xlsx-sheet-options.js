@@ -51,13 +51,19 @@ function withFrozenRow(xml) {
   const open = /<sheetViews>\s*<sheetView\b([^>]*?)\/?>/.exec(xml);
   if (open) {
     // Keep the existing sheetView attributes (gridlines, zoom...); replace its panes/selections.
-    const attrs = open[1].replace(/\s*\/$/, '');
+    const attrs = open[1].endsWith('/') ? open[1].slice(0, -1).trimEnd() : open[1];
     return xml.replace(/<sheetViews>[\s\S]*?<\/sheetViews>/, `<sheetViews><sheetView${attrs}>${FROZEN_PANE}</sheetView></sheetViews>`);
   }
   const views = `<sheetViews><sheetView workbookViewId="0">${FROZEN_PANE}</sheetView></sheetViews>`;
   const anchor = /<dimension\b[^>]*\/>|<sheetPr\b[^>]*\/>|<\/sheetPr>/.exec(xml);
   if (anchor) return xml.slice(0, anchor.index + anchor[0].length) + views + xml.slice(anchor.index + anchor[0].length);
   return xml.replace(/(<worksheet\b[^>]*>)/, `$1${views}`);
+}
+
+/** `A1` -> `$A$1` (the absolute form a defined name needs). */
+function absoluteCell(cell) {
+  const digit = cell.search(/\d/);
+  return digit < 1 ? cell : `$${cell.slice(0, digit)}$${cell.slice(digit)}`;
 }
 
 function withAutoFilter(xml, range) {
@@ -84,7 +90,7 @@ export function patchSheetXml(xml, { autoFilter = false, freezeHeaderRow = false
 export function patchWorkbookXml(workbookXml, range) {
   const sheet = /<sheet\b[^>]*?\bname="([^"]*)"/.exec(workbookXml);
   if (!sheet || !range) return workbookXml;
-  const [from, to] = range.split(':').map((c) => c.replace(/([A-Z]+)(\d+)/, '$$$1$$$2'));
+  const [from, to] = range.split(':').map(absoluteCell);
   // The name is XML-escaped in workbook.xml: unescape, double the quotes Excel's sheet reference needs, escape again.
   const plain = sheet[1].replace(/&apos;/g, "'").replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
   const quoted = `'${plain.replace(/'/g, "''")}'`.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');

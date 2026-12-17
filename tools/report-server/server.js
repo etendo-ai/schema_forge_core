@@ -482,6 +482,17 @@ function respondRenderError(res, e) {
  * counted against handleRequest's cognitive complexity budget even though
  * every other route here is a plain two-line if/return.
  */
+function xlsxTemplateName(perFormatPath, defaultPath, perFormatFile) {
+  if (perFormatPath === defaultPath) return perFormatFile;
+  return 'template.hbs';
+}
+
+/** ETP-6711: an Excel whose template opts in (contract.xlsxSheet) gets a frozen header row and an autofilter; CSV gets its BOM. */
+async function finalizeRenderedBody(format, body, contract, templateFile) {
+  const xlsxOptions = format === 'xlsx' ? xlsxSheetOptionsFor(contract, templateFile) : null;
+  return xlsxOptions ? applyXlsxSheetOptions(body, xlsxOptions) : withCsvBom(format, body);
+}
+
 async function renderReport(renderMatch, req, res) {
   const reportId = renderMatch[1];
   const body = await readBody(req);
@@ -631,8 +642,8 @@ async function renderReport(renderMatch, req, res) {
     const contentType = jsRes.headers.get('content-type') || 'text/html';
     const body = Buffer.from(await jsRes.arrayBuffer());
     // ETP-6711: an Excel whose template opts in (contract.xlsxSheet) gets a frozen header row and an autofilter.
-    const xlsxOptions = format === 'xlsx' ? xlsxSheetOptionsFor(contract, perFormatTemplatePath === templatePath ? perFormatTemplateFile : 'template.hbs') : null;
-    const buffer = xlsxOptions ? await applyXlsxSheetOptions(body, xlsxOptions) : withCsvBom(format, body);
+    const xlsxTemplateFile = xlsxTemplateName(perFormatTemplatePath, templatePath, perFormatTemplateFile);
+    const buffer = await finalizeRenderedBody(format, body, contract, xlsxTemplateFile);
     res.writeHead(200, { 'Content-Type': contentType });
     res.end(buffer);
 
