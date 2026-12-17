@@ -402,7 +402,7 @@ export function needsAttention(entry) {
  * @param {string} [skippedText] Reason written for a row the user skipped by hand, which is the
  *   only kind that carries no error of its own. Every other skip — an in-file duplicate, a record
  *   that already exists — records its reason as an error at skip time, and that is what is shown.
- * @param {string} [locale] UI locale picking the separator (ETP-6719, `csvSeparator`). Omitted: ','.
+ * @param {string} [locale] Ignored since ETP-6719 QA: the CSV is always ';' (`csvSeparator`).
  */
 export function buildErrorsCsv(entries, headers, mapping, errorHeader = 'Error', skippedText = DEFAULT_LABELS.skippedByUser, locale) {
   const sep = csvSeparator(locale);

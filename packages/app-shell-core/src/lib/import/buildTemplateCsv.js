@@ -116,8 +116,8 @@ export function resolveTemplateHeaders(fields, options = {}) {
  * @param {object} [options]
  * @param {(field: object) => string} [options.headerFor] Session-language header resolver.
  * @param {boolean} [options.includeExampleRow=true] Set false to get the header line alone.
- * @param {string} [options.locale] UI locale: picks the separator and the example numbers' decimal
- *   (ETP-6719, `csvSeparator`/`csvNumber`). Omitted: ',' and '.'.
+ * @param {string} [options.locale] Ignored since ETP-6719 QA: the template is always ';' with a
+ *   decimal comma (`csvSeparator`/`csvNumber`).
  */
 export function buildTemplateCsv(fields, options = {}) {
   const { includeExampleRow = true, locale } = options;

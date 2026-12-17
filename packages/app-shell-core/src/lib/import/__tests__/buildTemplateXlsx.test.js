@@ -40,7 +40,7 @@ describe('buildTemplateXlsx', () => {
 
     assert.deepEqual(headers, resolveTemplateHeaders(FIELDS, { headerFor }));
     // And the same headers the CSV template's first line actually carries.
-    assert.deepEqual(headers.map((h) => h.replace(/^"|"$/g, '')), csvHeaderLine.split(',').map((h) => h.replace(/^"|"$/g, '')));
+    assert.deepEqual(headers.map((h) => h.replace(/^"|"$/g, '')), csvHeaderLine.split(';').map((h) => h.replace(/^"|"$/g, '')));
   });
 
   /**
