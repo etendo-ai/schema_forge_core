@@ -277,7 +277,7 @@ const SheetContent = React.forwardRef(({
             onDragMove={onDragMove}
             onDragEnd={onDragEnd}
             onKeyDown={onKeyDown}
-          />
+            data-testid="SheetResizeHandle__36174a" />
         )}
         <SheetPrimitive.Close
           aria-label="Close"
@@ -288,7 +288,7 @@ const SheetContent = React.forwardRef(({
         {children}
       </SheetPrimitive.Content>
     </SheetPortal>
-  )
+  );
 })
 SheetContent.displayName = SheetPrimitive.Content.displayName
 
