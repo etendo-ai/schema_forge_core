@@ -51,25 +51,26 @@ export const CSV_NEUTRALIZATION_FIXTURES = [
 
 /**
  * The number-cell exception (ETP-6719), twin of the "Number cell exception" section of the markdown table: a cell
- * whose value is a plain number (`^-?\d+(\.\d+)?$`) is NEVER neutralized and is written in the locale's decimal,
- * unquoted; anything else keeps the neutralization above. `es` is the cell for a Spanish locale, `en` for any other.
+ * whose value is a plain number (`^-?\d+(\.\d+)?$`) is NEVER neutralized and is written with a decimal comma,
+ * unquoted; anything else keeps the neutralization above. `es` is the cell in every UI language (ETP-6719 QA: the CSV
+ * no longer depends on the language).
  *
- * @type {{ description: string, input: unknown, es: string, en: string }[]}
+ * @type {{ description: string, input: unknown, es: string }[]}
  */
 export const CSV_NUMBER_CELL_FIXTURES = [
-  { description: 'Negative decimal', input: '-57.27', es: '-57,27', en: '-57.27' },
-  { description: 'Negative decimal as a JS number', input: -57.27, es: '-57,27', en: '-57.27' },
-  { description: 'Positive decimal', input: '2504.85', es: '2504,85', en: '2504.85' },
-  { description: 'Integer', input: 3, es: '3', en: '3' },
-  { description: 'Negative integer', input: '-3', es: '-3', en: '-3' },
-  { description: 'Zero', input: 0, es: '0', en: '0' },
-  { description: 'Null', input: null, es: '', en: '' },
-  { description: 'Empty', input: '', es: '', en: '' },
-  { description: 'Negative formula-shaped text', input: '-1+1', es: "'-1+1", en: "'-1+1" },
-  { description: 'Formula text', input: '=1+1', es: "'=1+1", en: "'=1+1" },
-  { description: 'Plus sign number is not a plain number', input: '+5', es: "'+5", en: "'+5" },
-  { description: 'Two dots is not a plain number', input: '-1.2.3', es: "'-1.2.3", en: "'-1.2.3" },
-  { description: 'Exponent is not a plain number', input: '-1e5', es: "'-1e5", en: "'-1e5" },
-  { description: 'Thousands separator is not a plain number', input: '-1,234.50', es: '"\'-1,234.50"', en: '"\'-1,234.50"' },
-  { description: 'Text holding the separator is quoted', input: 'a;b', es: '"a;b"', en: '"a;b"' },
+  { description: 'Negative decimal', input: '-57.27', es: '-57,27' },
+  { description: 'Negative decimal as a JS number', input: -57.27, es: '-57,27' },
+  { description: 'Positive decimal', input: '2504.85', es: '2504,85' },
+  { description: 'Integer', input: 3, es: '3' },
+  { description: 'Negative integer', input: '-3', es: '-3' },
+  { description: 'Zero', input: 0, es: '0' },
+  { description: 'Null', input: null, es: '' },
+  { description: 'Empty', input: '', es: '' },
+  { description: 'Negative formula-shaped text', input: '-1+1', es: "'-1+1" },
+  { description: 'Formula text', input: '=1+1', es: "'=1+1" },
+  { description: 'Plus sign number is not a plain number', input: '+5', es: "'+5" },
+  { description: 'Two dots is not a plain number', input: '-1.2.3', es: "'-1.2.3" },
+  { description: 'Exponent is not a plain number', input: '-1e5', es: "'-1e5" },
+  { description: 'Thousands separator is not a plain number', input: '-1,234.50', es: '"\'-1,234.50"' },
+  { description: 'Text holding the separator is quoted', input: 'a;b', es: '"a;b"' },
 ];

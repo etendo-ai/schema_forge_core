@@ -31,7 +31,7 @@ describe('buildErrorsCsv', () => {
   const headers = ['Nombre Comercial', 'Correo', 'Pais'];
   const mapping = { 'Nombre Comercial': 'name', 'Correo': 'email', 'Pais': null };
 
-  // ETP-6719 — the separator follows the UI locale; a cell holding the separator is quoted either way.
+  // ETP-6719 — always ";", whatever the UI locale; a cell holding the separator is quoted.
   it('separates with ";" for a Spanish locale and quotes a value containing it', () => {
     const entry = {
       row: { name: 'Acme; SL', email: 'not-an-email' },
@@ -43,16 +43,16 @@ describe('buildErrorsCsv', () => {
     expect(dataLine).toBe('"Acme; SL";not-an-email;email: Not a valid email address.');
   });
 
-  it('keeps "," for en_US and when no locale is given, and still quotes a value containing ";"', () => {
+  it('separates with ";" for en_US, fr_FR and when no locale is given, and still quotes a value containing ";"', () => {
     const entry = {
       row: { name: 'Acme; SL', email: 'x' },
       errors: [{ target: 'email', message: 'Bad.' }],
       status: 'pending',
     };
-    for (const locale of ['en_US', undefined]) {
+    for (const locale of ['en_US', 'fr_FR', '', undefined]) {
       const [headerLine, dataLine] = buildErrorsCsv([entry], headers, mapping, 'Error', undefined, locale).split('\n');
-      expect(headerLine).toBe('Nombre Comercial,Correo,Error');
-      expect(dataLine).toBe('"Acme; SL",x,email: Bad.');
+      expect(headerLine).toBe('Nombre Comercial;Correo;Error');
+      expect(dataLine).toBe('"Acme; SL";x;email: Bad.');
     }
   });
 
@@ -64,7 +64,7 @@ describe('buildErrorsCsv', () => {
     };
     const csv = buildErrorsCsv([entry], headers, mapping);
     const [headerLine] = csv.split('\n');
-    expect(headerLine).toBe('Nombre Comercial,Correo,Error');
+    expect(headerLine).toBe('Nombre Comercial;Correo;Error');
   });
 
   it('fills each mapped column from the entry row and appends a combined Error column', () => {
@@ -75,7 +75,7 @@ describe('buildErrorsCsv', () => {
     };
     const csv = buildErrorsCsv([entry], headers, mapping);
     const [, dataLine] = csv.split('\n');
-    expect(dataLine).toBe('Andres,not-an-email,email: Not a valid email address.');
+    expect(dataLine).toBe('Andres;not-an-email;email: Not a valid email address.');
   });
 
   it('joins multiple field errors into one combined Error cell', () => {
@@ -89,7 +89,7 @@ describe('buildErrorsCsv', () => {
     };
     const csv = buildErrorsCsv([entry], headers, mapping);
     const [, dataLine] = csv.split('\n');
-    expect(dataLine).toBe('Andres,not-an-email,email: Not a valid email address. | name: Required field is missing.');
+    expect(dataLine).toBe('Andres;not-an-email;email: Not a valid email address. | name: Required field is missing.');
   });
 
   it('formats a row-level (blank-target) error without a leading colon', () => {
@@ -100,7 +100,7 @@ describe('buildErrorsCsv', () => {
     };
     const csv = buildErrorsCsv([entry], headers, mapping);
     const [, dataLine] = csv.split('\n');
-    expect(dataLine).toBe('Andres,andres@x.com,Duplicate row (already in file).');
+    expect(dataLine).toBe('Andres;andres@x.com;Duplicate row (already in file).');
   });
 
   it('skips OK entries entirely', () => {
@@ -136,13 +136,13 @@ describe('buildErrorsCsv', () => {
     it('writes the skipped row, which used to be dropped for having no error', () => {
       const csv = buildErrorsCsv([skipped], headers, mapping);
       const [, dataLine] = csv.split('\n');
-      expect(dataLine).toBe('Lucia,lucia@x.com,Skipped by the user.');
+      expect(dataLine).toBe('Lucia;lucia@x.com;Skipped by the user.');
     });
 
     it('translates the reason when the caller supplies one', () => {
       const csv = buildErrorsCsv([skipped], headers, mapping, 'Motivo', 'Omitida por el usuario.');
-      expect(csv.split('\n')[0]).toBe('Nombre Comercial,Correo,Motivo');
-      expect(csv.split('\n')[1]).toBe('Lucia,lucia@x.com,Omitida por el usuario.');
+      expect(csv.split('\n')[0]).toBe('Nombre Comercial;Correo;Motivo');
+      expect(csv.split('\n')[1]).toBe('Lucia;lucia@x.com;Omitida por el usuario.');
     });
 
     // A skip WITH a reason already carries it as an error — an in-file duplicate, a record that
@@ -155,7 +155,7 @@ describe('buildErrorsCsv', () => {
         status: 'skipped',
       };
       const csv = buildErrorsCsv([withReason], headers, mapping, 'Error', 'Skipped by the user.');
-      expect(csv.split('\n')[1]).toBe('Andres,andres@x.com,Duplicate row (already in file).');
+      expect(csv.split('\n')[1]).toBe('Andres;andres@x.com;Duplicate row (already in file).');
     });
 
     // The bug's worst shape: nothing is wrong with any row, so the file was header-only.
