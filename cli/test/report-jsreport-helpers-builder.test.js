@@ -423,7 +423,7 @@ describe('buildJsreportHelpersString — behavioural parity between the emitted 
       ['Total = 1+1'], ['texto, con coma'], ['con "comillas"'], ['line\nbreak'],
       ['=1+1,extra'], [''], [null], [undefined], [0], [42], ['a;b'], ['=a;b'],
     ],
-    // ETP-6719: the CSV separator and number cell follow meta.locale (es* -> ';' and ',' decimal).
+    // ETP-6719: the CSV separator and number cell ignore meta.locale (always ';' and ',' decimal).
     csvSep: [
       [{ data: { root: { meta: { locale: 'es_ES' } } } }], [{ data: { root: { meta: { locale: 'es_AR' } } } }],
       [{ data: { root: { meta: { locale: 'en_US' } } } }], [{ data: { root: { meta: {} } } }],
@@ -720,18 +720,19 @@ describe('csvSep / csvNum / csvField — locale CSV (ETP-6719)', () => {
   const { csvSep, csvNum, csvField } = createReportHelpers();
   const opt = (locale) => ({ data: { root: { meta: { locale } } } });
 
-  it('csvSep is ";" for es_*, "," for anything else or a missing locale', () => {
-    assert.equal(csvSep(opt('es_ES')), ';');
-    assert.equal(csvSep(opt('es_AR')), ';');
-    assert.equal(csvSep(opt('en_US')), ',');
-    assert.equal(csvSep(opt(undefined)), ',');
-    assert.equal(csvSep({}), ',');
+  it('csvSep is ";" whatever the locale, including en_US and a missing one', () => {
+    for (const locale of ['es_ES', 'es_AR', 'en_US', 'fr_FR', '', undefined]) assert.equal(csvSep(opt(locale)), ';', String(locale));
+    assert.equal(csvSep({}), ';');
+    assert.equal(csvSep(), ';');
   });
 
-  it('csvNum writes a plain number with the locale decimal, never neutralized', () => {
-    assert.equal(csvNum(-57.27, opt('es_ES')), '-57,27');
-    assert.equal(csvNum('2504.85', opt('es_ES')), '2504,85');
-    assert.equal(csvNum(-57.27, opt('en_US')), '-57.27');
+  it('csvNum writes a plain number with a decimal comma in every locale, never neutralized', () => {
+    for (const locale of ['es_ES', 'en_US', 'fr_FR', undefined]) {
+      assert.equal(csvNum(-57.27, opt(locale)), '-57,27', String(locale));
+      assert.equal(csvNum('2504.85', opt(locale)), '2504,85', String(locale));
+    }
+    assert.equal(csvNum(-57.27, {}), '-57,27');
+    assert.equal(csvNum(-57.27), '-57,27');
   });
 
   it('csvNum sends a non-number through csvField and leaves null/empty empty', () => {
