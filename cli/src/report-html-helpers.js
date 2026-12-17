@@ -122,12 +122,12 @@ export function createReportHelpers({ numberFormat } = {}) {
     _prevGroupValues = {};
   }
 
-  // A date-only value (optionally with a zone-less midnight time) is a calendar
-  // date: split it, never `new Date()` it — that reads it as UTC midnight and
-  // shows the previous day under a negative UTC offset (CLAUDE.md date-only rule).
+  // A date-only value is a calendar date: split it, never `new Date()` it — that
+  // reads it as UTC midnight and shows the previous day under a negative UTC
+  // offset (CLAUDE.md date-only rule).
   function formatDate(value) {
     if (value == null || value === '') return '';
-    var m = /^(\d{4})-(\d{2})-(\d{2})(T00:00:00(\.0+)?)?$/.exec(String(value));
+    var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(value));
     if (m) return m[3] + '/' + m[2] + '/' + m[1];
     var d = new Date(value);
     if (isNaN(d.getTime())) return String(value);
@@ -618,7 +618,7 @@ const JSREPORT_HELPER_SOURCES = {
 }`,
   formatDate: `function formatDate(value) {
   if (value == null || value === '') return '';
-  var m = /^(\\d{4})-(\\d{2})-(\\d{2})(T00:00:00(\\.0+)?)?$/.exec(String(value));
+  var m = /^(\\d{4})-(\\d{2})-(\\d{2})$/.exec(String(value));
   if (m) return m[3] + '/' + m[2] + '/' + m[1];
   var d = new Date(value);
   if (isNaN(d.getTime())) return String(value);
