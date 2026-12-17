@@ -16,6 +16,15 @@
  *   (null / absent otherwise). `value` and `unit_cost` are null for a product with no cost. Two optional columns:
  *   `in_report` (false = a zero-stock leaf the request leaves out of the table: it is counted by the KPIs
  *   "Productos sin stock" / "de N" and by nothing else) and `currency` (ISO code of the stock value, for the KPI).
+ *   `no_history` (ETP-6711, true / 't' / 'true' / 1) marks a stockable product that never had a stock movement: its leaf has no
+ *   warehouse (`warehouse_id` ''), qty 0 (qty_ref 0) and null cost / value. Under a warehouse level those leaves go into ONE synthetic
+ *   group (`warehouse:__no_history__`, always last); under any other grouping they stay where they are and the item carries
+ *   `noHistory: true`. `in_report` still decides whether they are in the table (false: KPIs only).
+ *
+ * Value rule (ETP-6711): a leaf's `value` (and `value_ref`) is null unless it has BOTH a cost and a quantity: no cost => null ("—"),
+ * qty 0 with a cost => 0, qty N with no cost => null. The SQL computes `value` = qty x cost, so null cost already gives null; a
+ * group / total sums its leaves' values and is null only when no leaf has one. Items are always one row per warehouse x product,
+ * whatever the grouping; the warehouse is a column unless a group level is the warehouse (`groupsShowWarehouse`).
  *
  * Output: `{ groupBy, thenBy, compare, rows, totals, kpis }`. `rows` is the flat tree in display order
  * (`node_id`, `parentId`, `indent`, `type: 'group' | 'item'`); an item is a leaf (one warehouse x product).
@@ -24,7 +33,7 @@
  * `qty` is not a quantity anyone can read (kg + units) and the views show "—" for it, keeping the summed `value`.
  */
 import { cleanAmount, parseExpandedNodeIds } from './report-grouping.js';
-import { buildContractLabels } from './report-i18n.js';
+import { buildContractLabels, pickLabel } from './report-i18n.js';
 
 /** The dimensions a level can group by, and where each reads its id / name in a leaf row. */
 const DIMENSIONS = Object.freeze({
@@ -39,10 +48,17 @@ export const DEFAULT_GROUP_BY = 'warehouse';
 const SORT_FIELDS = new Set(['name', 'qty', 'value']);
 /** Below this a quantity or amount is zero (the same tolerance the account trees use). */
 const EPSILON = 0.005;
+/** The id (and node key) of the synthetic warehouse group that holds the products that never had a stock movement. */
+export const NO_HISTORY_GROUP_ID = '__no_history__';
+const NO_HISTORY_DEFAULTS = Object.freeze({
+  es_ES: { name: 'Sin historial de stock', note: 'Nunca tuvieron entradas ni salidas en ningún almacén' },
+  en_US: { name: 'No stock history', note: 'Never had stock movements in any warehouse' },
+});
 
 const isDimension = (v) => Object.hasOwn(DIMENSIONS, v);
 /** A leaf is in the report unless the SQL flagged it out (`in_report` false): a missing flag means in. */
 const isInReport = (row) => !(row.in_report === false || row.in_report === 'f' || row.in_report === 'false' || row.in_report === 0);
+const isTrue = (v) => v === true || v === 't' || v === 'true' || v === 1 || v === '1';
 const num = (v) => (v === null || v === undefined || v === '' ? null : Number(v));
 
 /**
@@ -88,44 +104,36 @@ function figures({ qty, value, qtyRef, valueRef }, compare) {
  * on its own: the screen and the exports show "—" instead of it (the value in money still sums). No leaves: ''.
  */
 function commonUom(leaves) {
-  const units = new Set(leaves.map((l) => l.row.uom ?? ''));
+  // A product that never moved has no quantity to add: its unit must not turn a shared unit into a mix.
+  const units = new Set(leaves.filter((l) => !l.noHistory).map((l) => l.row.uom ?? ''));
   if (units.size === 0) return '';
   return units.size === 1 ? [...units][0] : null;
 }
 
-/** No stock is worth nothing, cost or not: only a quantity with no cost leaves its value unknown (null). */
-const worth = (qty, value) => (value === null && Math.abs(qty) < EPSILON ? 0 : value);
-
 /** A row of the SQL answer, as numbers. */
 function toLeaf(row, compare) {
-  const qty = num(row.qty) ?? 0;
+  const noHistory = isTrue(row.no_history);
+  if (noHistory) {
+    // Never moved: nothing in stock and nothing to cost. Value stays null (not 0): there is no figure to show.
+    return {
+      row, noHistory, qty: 0, value: null, unitCost: null,
+      qtyRef: compare ? 0 : null, valueRef: null, unitCostRef: null,
+    };
+  }
+  // ETP-6711: a value needs BOTH a cost and a quantity. The SQL answers `value` = qty x cost, so it is already null with no cost; a row
+  // with no quantity at all has no value either. It is 0 only when both exist (qty 0 with a cost, or cost 0): never invented here.
+  const rawQty = num(row.qty);
+  const qty = rawQty ?? 0;
   const qtyRef = compare ? (num(row.qty_ref) ?? 0) : null;
   return {
     row,
+    noHistory,
     qty,
-    value: worth(qty, num(row.value)),
+    value: rawQty === null ? null : num(row.value),
     unitCost: num(row.unit_cost),
     qtyRef,
-    valueRef: compare ? worth(qtyRef, num(row.value_ref)) : null,
+    valueRef: compare ? num(row.value_ref) : null,
     unitCostRef: compare ? num(row.unit_cost_ref) : null,
-  };
-}
-
-/**
- * The leaves of one product across warehouses as a single leaf (the Stock report grouped by category alone shows a
- * product once, not once per warehouse): quantities and values summed, cost = value / units, no warehouse of its own.
- */
-function mergeByProduct(members, compare) {
-  const sums = sumLeaves(members, compare);
-  const costOf = (value, qty) => (value !== null && Math.abs(qty) >= EPSILON ? value / qty : null);
-  return {
-    row: { ...members[0].row, warehouse_id: '', warehouse_name: '' },
-    qty: sums.qty,
-    value: sums.value,
-    unitCost: costOf(sums.value, sums.qty),
-    qtyRef: sums.qtyRef,
-    valueRef: sums.valueRef,
-    unitCostRef: compare ? costOf(sums.valueRef, sums.qtyRef) : null,
   };
 }
 
@@ -167,18 +175,18 @@ function itemLabelDimension(levels) {
   return ['warehouse', 'category'].find((d) => !levels.includes(d)) || 'warehouse';
 }
 
-function groupNode({ chain, id, name, code, level, dimension, leaves, compare }) {
+function groupNode({ chain, id, name, code, level, dimension, leaves, compare, extra = {} }) {
   const f = figures(sumLeaves(leaves, compare), compare);
   return {
     node: {
       node_id: chain, parentId: null, type: 'group', level, groupType: dimension,
-      id, name, product_value: code ?? '', childCount: 0, itemCount: leaves.length, uom: commonUom(leaves), ...f,
+      id, name, product_value: code ?? '', childCount: 0, itemCount: leaves.length, uom: commonUom(leaves), ...f, ...extra,
     },
     figures: f,
   };
 }
 
-function itemNode({ chain, leaf, labelDimension, level, compare, showWarehouse }) {
+function itemNode({ chain, leaf, labelDimension, level, compare }) {
   const { row } = leaf;
   const f = figures(leaf, compare);
   const name = row[DIMENSIONS[labelDimension].name] ?? '';
@@ -189,12 +197,12 @@ function itemNode({ chain, leaf, labelDimension, level, compare, showWarehouse }
       category_id: row.category_id ?? '', category_name: row.category_name ?? '',
       product_id: row.product_id, product_value: row.product_value ?? '', product_name: row.product_name ?? '',
       uom: row.uom ?? '',
-      // The item is named by its product but no group level above names the warehouse: the screen appends it ("Producto · Almacén").
-      showWarehouse,
+      noHistory: leaf.noHistory === true,
       unit_cost: leaf.unitCost, unit_cost_ref: leaf.unitCostRef, ...f,
     },
     figures: f,
-    sortName: labelDimension === 'product' ? `${row.product_value ?? ''} ${row.product_name ?? ''}` : name,
+    // The warehouse breaks the tie between two rows of one product (the same product in several warehouses sits side by side, by warehouse).
+    sortName: labelDimension === 'product' ? `${row.product_value ?? ''} ${row.product_name ?? ''} ${row.warehouse_name ?? ''}` : name,
   };
 }
 
@@ -205,9 +213,10 @@ function itemNode({ chain, leaf, labelDimension, level, compare, showWarehouse }
 function productKpis(leaves, compare) {
   const byProduct = new Map();
   for (const l of leaves) {
-    const cur = byProduct.get(l.row.product_id) || { qty: 0, qtyRef: 0 };
+    const cur = byProduct.get(l.row.product_id) || { qty: 0, qtyRef: 0, noHistory: false };
     cur.qty += l.qty;
     cur.qtyRef += l.qtyRef ?? 0;
+    cur.noHistory = cur.noHistory || l.noHistory === true;
     byProduct.set(l.row.product_id, cur);
   }
   const products = [...byProduct.values()];
@@ -215,12 +224,16 @@ function productKpis(leaves, compare) {
   // The same counts at the compared date (null without a comparison): the rows carry every product that had stock then, and the
   // universe is the same `productCount` ("de N") for both dates, so "sin stock" then is that universe minus "con stock" then.
   const withStockRef = compare ? products.filter((p) => Math.abs(cleanAmount(p.qtyRef)) > EPSILON).length : null;
+  // ETP-6711: products that never had a movement, counted once each; the same number at the compared date ("ever", not dated).
+  const noHistory = products.filter((p) => p.noHistory).length;
   return {
     productCount: products.length,
     productsWithStock: withStock,
     productsWithoutStock: products.length - withStock,
     productsWithStockRef: withStockRef,
     productsWithoutStockRef: compare ? products.length - withStockRef : null,
+    productsNoHistory: noHistory,
+    productsNoHistoryRef: compare ? noHistory : null,
     soldOutCount: compare ? products.filter((p) => cleanAmount(p.qtyRef) > EPSILON && Math.abs(cleanAmount(p.qty)) <= EPSILON).length : null,
   };
 }
@@ -239,14 +252,11 @@ function bucketBy(members, keyOf) {
   return buckets;
 }
 
-/** Adds the item nodes of `members` under `parentChain`: one per leaf, or one per product when the products are merged. */
+/** Adds the item nodes of `members` under `parentChain`: one per leaf (warehouse x product), whatever the grouping (ETP-6711). */
 function addItemLevel(ctx, members, depth, parentChain) {
-  const { compare, mergeProducts, labelDimension, showWarehouse, compareSiblings, out } = ctx;
-  const itemLeaves = mergeProducts
-    ? [...bucketBy(members, (leaf) => leaf.row.product_id).values()].map((list) => mergeByProduct(list, compare))
-    : members;
-  const items = itemLeaves.map((leaf) => itemNode({
-    chain: chainOf(parentChain, `item:${leaf.row.warehouse_id}:${leaf.row.product_id}`), leaf, labelDimension, level: depth, compare, showWarehouse,
+  const { compare, labelDimension, compareSiblings, out } = ctx;
+  const items = members.map((leaf) => itemNode({
+    chain: chainOf(parentChain, `item:${leaf.row.warehouse_id}:${leaf.row.product_id}`), leaf, labelDimension, level: depth, compare,
   }));
   items.sort(compareSiblings);
   for (const item of items) { item.node.parentId = parentChain || null; out.push(item.node); }
@@ -257,15 +267,20 @@ function addItemLevel(ctx, members, depth, parentChain) {
 function addGroupLevel(ctx, dimension, members, depth, parentChain) {
   const { compare, compareSiblings, out } = ctx;
   const dim = DIMENSIONS[dimension];
-  const groups = [...bucketBy(members, (leaf) => String(leaf.row[dim.id] ?? ''))].map(([id, list]) => {
+  // The leaves with no stock history have no warehouse: under a warehouse level they share one synthetic group instead of a blank one.
+  const synthetic = (id) => dimension === 'warehouse' && id === NO_HISTORY_GROUP_ID;
+  const groups = [...bucketBy(members, (leaf) => (dimension === 'warehouse' && leaf.noHistory ? NO_HISTORY_GROUP_ID : String(leaf.row[dim.id] ?? '')))].map(([id, list]) => {
     const first = list[0].row;
+    const noHistory = synthetic(id);
     const g = groupNode({
-      chain: chainOf(parentChain, `${dimension}:${id}`), id, name: first[dim.name] ?? '',
+      chain: chainOf(parentChain, `${dimension}:${id}`), id, name: noHistory ? ctx.noHistoryName : (first[dim.name] ?? ''),
       code: dim.code ? first[dim.code] : null, level: depth, dimension, leaves: list, compare,
+      extra: noHistory ? { noHistory: true, note: ctx.noHistoryNote } : {},
     });
     return { ...g, list, sortName: dim.code ? `${first[dim.code] ?? ''} ${first[dim.name] ?? ''}` : (first[dim.name] ?? '') };
   });
-  groups.sort(compareSiblings);
+  // The no-history group is last at its level whatever the sort.
+  groups.sort((a, b) => Number(a.node.noHistory === true) - Number(b.node.noHistory === true) || compareSiblings(a, b));
   for (const g of groups) {
     g.node.parentId = parentChain || null;
     out.push(g.node);
@@ -301,6 +316,8 @@ function assignIndents(out) {
  * @param {boolean} [opts.compare] a comparison date was asked; inferred from the rows when absent
  * @param {string} [opts.sortBy] `name` (default) | `qty` | `value`, applied among siblings
  * @param {string} [opts.sortDir] `asc` (default) | `desc`
+ * @param {string} [opts.noHistoryName] name of the synthetic no-history warehouse group (default: the English / Spanish text)
+ * @param {string} [opts.noHistoryNote] its explanatory note
  * @returns {{groupBy: string, thenBy: string, compare: boolean, rows: object[], totals: object, kpis: object}}
  */
 export function buildGroupedTree(rows, opts = {}) {
@@ -313,11 +330,10 @@ export function buildGroupedTree(rows, opts = {}) {
   // The table, the totals and the stock KPIs read the leaves in the report; the product counts read every leaf of the scope.
   const leaves = allLeaves.filter((l) => isInReport(l.row));
   const labelDimension = itemLabelDimension(levels);
-  // "Sin agrupar": one item per warehouse x product, so the item names its warehouse. Grouped by category alone: one item per product.
-  const showWarehouse = levels.length === 0;
-  const mergeProducts = levels.length === 1 && levels[0] === 'category';
   const out = [];
-  addLevel({ levels, compare, mergeProducts, labelDimension, showWarehouse, compareSiblings, out }, leaves, 0, '');
+  const noHistoryName = opts.noHistoryName ?? NO_HISTORY_DEFAULTS.en_US.name;
+  const noHistoryNote = opts.noHistoryNote ?? NO_HISTORY_DEFAULTS.en_US.note;
+  addLevel({ levels, compare, labelDimension, compareSiblings, noHistoryName, noHistoryNote, out }, leaves, 0, '');
   assignIndents(out);
 
   const total = figures(sumLeaves(leaves, compare), compare);
@@ -370,9 +386,12 @@ function rowsUnderExpanded(rows, expanded) {
  * own `groupBy` default, and `compare` (a `compareDate` was sent; absent, the rows decide). One definition
  * for `/query` and `/render`, so a printed tree is the screen's.
  */
-export function groupsOptions(contract, params = {}) {
+export function groupsOptions(contract, params = {}, locale = 'en_US') {
   const declared = (contract?.parameters || []).find((p) => p.name === 'groupBy')?.default;
+  const defaults = NO_HISTORY_DEFAULTS[locale] || NO_HISTORY_DEFAULTS.en_US;
   return {
+    noHistoryName: pickLabel(contract?.labels?.groupsNoHistory, locale, defaults.name),
+    noHistoryNote: pickLabel(contract?.labels?.groupsNoHistoryNote, locale, defaults.note),
     groupBy: params.groupBy,
     thenBy: params.thenBy,
     defaultGroupBy: isDimension(declared) ? declared : DEFAULT_GROUP_BY,
@@ -383,8 +402,8 @@ export function groupsOptions(contract, params = {}) {
 }
 
 /** The `/query` answer of a `tree: 'groups'` report: `{ kind: 'tree', shape: 'groups', groupBy, thenBy, compare, rows, totals, kpis }`. */
-export function buildGroupsQueryAnswer(rows, params, contract) {
-  return { kind: 'tree', shape: 'groups', ...buildGroupedTree(rows, groupsOptions(contract, params)) };
+export function buildGroupsQueryAnswer(rows, params, contract, locale = 'en_US') {
+  return { kind: 'tree', shape: 'groups', ...buildGroupedTree(rows, groupsOptions(contract, params, locale)) };
 }
 
 /** A `yyyy-MM-dd` day in the order of the language (MM/DD/YYYY in en_US), '' when it is not one. */
@@ -441,7 +460,7 @@ export function renderVariation(node) {
 /**
  * What the flat exports (Excel / CSV) say about a printed row, the way the Profit & Loss export does: `group` is the top-level
  * group the row sits in (a top group names itself), `printCode` the product reference, `printName` the name the row has on screen
- * (an item that sits under no warehouse group names its warehouse: "Producto · Almacén").
+ * (an item is named as on screen; its warehouse is a column of its own, `warehouse_name`, never part of the name).
  */
 function renderFlatFields(rows) {
   const byId = new Map(rows.map((r) => [r.node_id, r]));
@@ -458,7 +477,7 @@ function renderFlatFields(rows) {
       ...r,
       group: root.type === 'group' ? (root.name ?? '') : '', // an item under no group sits in none
       printCode: printCodeOf(r),
-      printName: r.type === 'item' && r.showWarehouse && r.warehouse_name && (r.name === r.product_name) ? `${r.name} · ${r.warehouse_name}` : (r.name ?? ''),
+      printName: r.name ?? '',
     };
   });
 }
@@ -483,7 +502,7 @@ function printCodeOf(r) {
  * Excel / CSV exports, which are one row per warehouse x product whatever the screen had open.
  */
 export function buildRenderGroupsTree(rows, params = {}, contract = {}, locale = 'en_US') {
-  const tree = buildGroupedTree(rows, groupsOptions(contract, params));
+  const tree = buildGroupedTree(rows, groupsOptions(contract, params, locale));
   const visibleIds = parseExpandedNodeIds(params.visibleNodeIds);
   const expanded = parseExpandedNodeIds(params.expandedNodeIds);
   let shown = tree.rows;
@@ -499,6 +518,8 @@ export function buildRenderGroupsTree(rows, params = {}, contract = {}, locale =
       groupsMeasure: ['units', 'value'].includes(params.measure) ? params.measure : 'both',
       groupsGroupBy: tree.groupBy,
       groupsThenBy: tree.thenBy,
+      // ETP-6711: the Warehouse column shows in every view unless a grouping level is the warehouse (then it is a group row).
+      groupsShowWarehouse: ![tree.groupBy, tree.thenBy].includes('warehouse'),
       groupsTotals: { ...tree.totals, ...renderVariation(tree.totals) },
       groupsKpis: tree.kpis,
       groupsItems: tree.rows.filter((r) => r.type === 'item'),

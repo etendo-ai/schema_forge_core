@@ -822,6 +822,17 @@ describe('handleReportQuery — grouped listing (tree: groups, ETP-6417)', () =>
     assert.deepEqual([res.body.totals.qty, res.body.totals.value, res.body.kpis.productCount], [14, 35, 1]);
   });
 
+  it('reads body.locale for the text of the no-history group: Spanish default for es_ES, English when absent', async () => {
+    const NEVER = { warehouse_id: '', warehouse_name: '', category_id: 'c1', category_name: 'Drinks', product_id: 'p9', product_value: 'SK-9', product_name: 'Ghost', uom: 'Unit', qty: '0', unit_cost: null, value: null, no_history: true };
+    const groupName = async (locale) => {
+      const res = await call('stock', { pool: fakePool({ STOCK: [...LEAVES, NEVER] }), body: { params: { dateTo: '2026-11-30', orgId: 'O1' }, ...(locale ? { locale } : {}) } });
+      assert.equal(res.status, 200, JSON.stringify(res.body));
+      return res.body.rows.find((r) => r.type === 'group' && r.noHistory)?.name;
+    };
+    assert.equal(await groupName('es_ES'), 'Sin historial de stock');
+    assert.equal(await groupName(undefined), 'No stock history');
+  });
+
   it('the request picks the grouping, and an unknown value never changes the SQL', async () => {
     const res = await stockCall({ groupBy: 'product', thenBy: 'warehouse' });
     assert.deepEqual([res.body.groupBy, res.body.thenBy], ['product', 'warehouse']);

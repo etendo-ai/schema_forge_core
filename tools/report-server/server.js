@@ -34,6 +34,7 @@ import { hydrateDocumentBranding, resolveCompanyLogoDataUrl } from '../../cli/sr
 import { resolveReportSession, reportAuthErrorBody, assertReportOrgAccess, assertReportAccess } from '../../cli/src/report-auth.js';
 import { handleReportQuery, runReportSql, isChartTreeRender, isGroupsTreeRender, reportAccessId, invalidDateParam } from '../../cli/src/report-query.js';
 import { buildRenderGroupsTree, groupsTemplateFile } from '../../cli/src/report-groups.js';
+import { xlsxSheetOptionsFor, applyXlsxSheetOptions } from '../../cli/src/xlsx-sheet-options.js';
 import { getSharedPool, withReportClient, closeSharedPool, abortOnClose, getRenderStatementTimeoutMs, ReportTimeoutError } from '../../cli/src/report-db.js';
 import { reportUpstreamError, reportUpstreamErrorBody } from '../../cli/src/report-upstream.js';
 import { buildPeriodMeta, normalizeCompareMode, maxPeriodBucketsFor } from '../../cli/src/report-periods.js';
@@ -481,6 +482,17 @@ function respondRenderError(res, e) {
  * counted against handleRequest's cognitive complexity budget even though
  * every other route here is a plain two-line if/return.
  */
+function xlsxTemplateName(perFormatPath, defaultPath, perFormatFile) {
+  if (perFormatPath === defaultPath) return perFormatFile;
+  return 'template.hbs';
+}
+
+/** ETP-6711: an Excel whose template opts in (contract.xlsxSheet) gets a frozen header row and an autofilter; CSV gets its BOM. */
+async function finalizeRenderedBody(format, body, contract, templateFile) {
+  const xlsxOptions = format === 'xlsx' ? xlsxSheetOptionsFor(contract, templateFile) : null;
+  return xlsxOptions ? applyXlsxSheetOptions(body, xlsxOptions) : withCsvBom(format, body);
+}
+
 async function renderReport(renderMatch, req, res) {
   const reportId = renderMatch[1];
   const body = await readBody(req);
@@ -629,7 +641,9 @@ async function renderReport(renderMatch, req, res) {
 
     const contentType = jsRes.headers.get('content-type') || 'text/html';
     const body = Buffer.from(await jsRes.arrayBuffer());
-    const buffer = withCsvBom(format, body);
+    // ETP-6711: an Excel whose template opts in (contract.xlsxSheet) gets a frozen header row and an autofilter.
+    const xlsxTemplateFile = xlsxTemplateName(perFormatTemplatePath, templatePath, perFormatTemplateFile);
+    const buffer = await finalizeRenderedBody(format, body, contract, xlsxTemplateFile);
     res.writeHead(200, { 'Content-Type': contentType });
     res.end(buffer);
 
