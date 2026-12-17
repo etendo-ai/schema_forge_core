@@ -156,17 +156,16 @@ describe('CSV_NUMBER_CELL_FIXTURES — table shape and outcomes (ETP-6719)', () 
   it('gives every row a unique description and string expectations', () => {
     const seen = CSV_NUMBER_CELL_FIXTURES.map((f) => f.description);
     assert.deepEqual([...new Set(seen)], seen);
-    for (const { description, es, en } of CSV_NUMBER_CELL_FIXTURES) {
+    for (const { description, es } of CSV_NUMBER_CELL_FIXTURES) {
       assert.equal(typeof es, 'string', description);
-      assert.equal(typeof en, 'string', description);
+      assert.equal('en' in CSV_NUMBER_CELL_FIXTURES.find((f) => f.description === description), false, description);
     }
   });
 
-  it('writes a plain number as itself, with the dot as a comma in Spanish and never an apostrophe', () => {
+  it('writes a plain number as itself, with the dot as a comma in every language and never an apostrophe', () => {
     const numbers = CSV_NUMBER_CELL_FIXTURES.filter((f) => f.input != null && PLAIN_NUMBER.test(String(f.input)));
     assert.ok(numbers.length >= 5);
-    for (const { description, input, es, en } of numbers) {
-      assert.equal(en, String(input), description);
+    for (const { description, input, es } of numbers) {
       assert.equal(es, String(input).replace('.', ','), description);
     }
   });
@@ -175,15 +174,15 @@ describe('CSV_NUMBER_CELL_FIXTURES — table shape and outcomes (ETP-6719)', () 
     assert.ok(CSV_NUMBER_CELL_FIXTURES.some((f) => String(f.input).startsWith('-') && PLAIN_NUMBER.test(String(f.input))));
   });
 
-  it('sends everything that is not a plain number to the neutralization table (same cell in both locales)', () => {
+  it('sends everything that is not a plain number to the neutralization table (the same cell in every locale)', () => {
     const rest = CSV_NUMBER_CELL_FIXTURES.filter((f) => f.input != null && f.input !== '' && !PLAIN_NUMBER.test(String(f.input)));
     assert.ok(rest.length >= 4);
-    for (const { description, es, en } of rest) assert.equal(es, en, description);
+    for (const { description, input, es } of rest) assert.ok(es.includes(String(input)) && es !== String(input).replace('.', ','), description);
   });
 
   it('maps a nullish or empty value to an empty cell', () => {
-    for (const { description, es, en } of CSV_NUMBER_CELL_FIXTURES.filter((f) => f.input == null || f.input === '')) {
-      assert.deepEqual([es, en], ['', ''], description);
+    for (const { description, es } of CSV_NUMBER_CELL_FIXTURES.filter((f) => f.input == null || f.input === '')) {
+      assert.equal(es, '', description);
     }
   });
 });

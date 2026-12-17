@@ -81,22 +81,24 @@ export function csvField(value) {
 export const CSV_BOM = '\uFEFF';
 
 /**
- * The CSV column separator of a UI locale (ETP-6719): ';' for Spanish (es_ES, es_AR), because a
- * Spanish Excel splits a double-clicked CSV on ';' and reads ',' as the decimal; ',' otherwise.
+ * The CSV column separator (ETP-6719): always ';', whatever the UI language (QA 16/12: the CSV
+ * must not depend on the language), because a Spanish Excel splits a double-clicked CSV on ';'
+ * and reads ',' as the decimal. `locale` is ignored.
+ * shortcut: the `locale` parameter stays so pinned callers keep working; drop it on the next breaking core release.
  */
 export function csvSeparator(locale) {
-  return /^es/.test(String(locale ?? '')) ? ';' : ',';
+  return ';';
 }
 
 /**
- * A CSV number cell in a UI locale's decimal (ETP-6719): a plain number (`-57.27`, `2504.85`) is
- * written as `-57,27` in Spanish and NOT neutralized, because the apostrophe a leading '-' would
+ * A CSV number cell with a decimal comma (ETP-6719), whatever the UI language: a plain number
+ * (`-57.27`, `2504.85`) is written as `-57,27` and NOT neutralized, because the apostrophe a leading '-' would
  * get turns the amount into text. Anything that is not a plain number goes through `csvField`.
  * Never rounds and never groups thousands, so Excel reads the cell as a number. Twin of the
- * report helper `csvNum` in `cli/src/report-html-helpers.js`.
+ * report helper `csvNum`. `locale` is ignored (see `csvSeparator`).
  */
 export function csvNumber(value, locale) {
   const s = String(value ?? '');
   if (!/^-?\d+(\.\d+)?$/.test(s)) return csvField(value);
-  return csvSeparator(locale) === ';' ? s.replace('.', ',') : s;
+  return s.replace('.', ',');
 }
