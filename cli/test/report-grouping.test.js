@@ -94,6 +94,17 @@ describe('resolveGrouping', () => {
     assert.ok(!('name' in out.rows[0]), 'name must not be overwritten with the dimension value');
   });
 
+  it('orders named groups first (case-insensitive) and the rows with no value (\'\', null, undefined) after them, in SQL order', () => {
+    const rows = [
+      { bpartnerName: 'Zeta', seq: 1 }, { bpartnerName: '', seq: 2 }, { bpartnerName: null, seq: 3 },
+      { bpartnerName: undefined, seq: 4 }, { bpartnerName: 'alfa', seq: 5 },
+    ];
+    const out = resolveGrouping({ ...DIMENSION_CONTRACT, parameters: DIMENSION_CONTRACT.parameters.slice(1) },
+      { groupBy: 'bp' }, rows);
+    // The empty ones tie with each other, so they keep their SQL order (2, 3, 4).
+    assert.deepEqual(out.rows.map((r) => r.seq), [5, 1, 2, 3, 4]);
+  });
+
   it('does not mutate the caller\'s rows array', () => {
     const rows = [{ bpartnerName: 'Zeta' }, { bpartnerName: 'Alpha' }];
     resolveGrouping({ ...DIMENSION_CONTRACT, parameters: DIMENSION_CONTRACT.parameters.slice(1) },

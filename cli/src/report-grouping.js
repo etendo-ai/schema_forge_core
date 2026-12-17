@@ -898,9 +898,12 @@ export function resolveGrouping(contract, params, rows, locale = 'en_US') {
       // Sort is stable (guaranteed since ES2019), so rows tied on the dimension value
       // keep the relative order the SQL query already gave them (account, then date) —
       // nesting Account inside the dimension comes for free, no secondary key needed.
+      // A row with no value for the dimension (null / undefined / '') sorts AFTER every named
+      // group (ETP-6711), so the "no value" group is the last one, not the first.
       rows = [...rows].sort((a, b) => {
         const va = (a[sourceField] || '').toLowerCase();
         const vb = (b[sourceField] || '').toLowerCase();
+        if (!va !== !vb) return va ? -1 : 1;
         if (va < vb) return -1;
         return va > vb ? 1 : 0;
       });
