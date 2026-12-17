@@ -104,26 +104,23 @@ describe('CSV_BOM / csvSeparator (ETP-6719)', () => {
     assert.equal(CSV_BOM.length, 1);
   });
 
-  it('is ";" for es_ES and es_AR', () => {
-    assert.equal(csvSeparator('es_ES'), ';');
-    assert.equal(csvSeparator('es_AR'), ';');
-  });
-
-  it('is "," for any other locale, a missing one, or a non-string', () => {
-    for (const locale of ['en_US', 'fr_FR', '', undefined, null, 5]) assert.equal(csvSeparator(locale), ',', String(locale));
+  it('is ";" whatever the locale: Spanish, English, French, empty, missing or a non-string', () => {
+    for (const locale of ['es_ES', 'es_AR', 'en_US', 'fr_FR', '', undefined, null, 5]) assert.equal(csvSeparator(locale), ';', String(locale));
   });
 });
 
 describe('csvNumber — the number-cell exception (ETP-6719)', () => {
-  for (const { description, input, es, en } of CSV_NUMBER_CELL_FIXTURES) {
+  // The CSV does not depend on the UI language (QA 16/12): every locale gets the `es` (decimal comma) cell.
+  for (const { description, input, es } of CSV_NUMBER_CELL_FIXTURES) {
     it(`${description}`, () => {
-      assert.equal(csvNumber(input, 'es_ES'), es);
-      assert.equal(csvNumber(input, 'en_US'), en);
+      for (const locale of ['es_ES', 'es_AR', 'en_US', 'fr_FR', '', undefined, null]) {
+        assert.equal(csvNumber(input, locale), es, String(locale));
+      }
     });
   }
 
-  it('without a locale writes the dot decimal', () => {
-    assert.equal(csvNumber(-57.27), '-57.27');
+  it('without a locale writes the decimal comma', () => {
+    assert.equal(csvNumber(-57.27), '-57,27');
   });
 
   it('never groups thousands and never rounds', () => {
@@ -131,7 +128,7 @@ describe('csvNumber — the number-cell exception (ETP-6719)', () => {
   });
 
   it('a negative number is not neutralized, while the same text with a trailing letter still is', () => {
-    assert.equal(csvNumber('-57.27', 'en_US'), '-57.27');
+    assert.equal(csvNumber('-57.27', 'en_US'), '-57,27');
     assert.equal(csvNumber('-57.27x', 'en_US'), "'-57.27x");
   });
 });

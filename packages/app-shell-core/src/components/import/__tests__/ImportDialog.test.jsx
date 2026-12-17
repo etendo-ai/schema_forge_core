@@ -503,7 +503,7 @@ describe('ImportDialog — ETP-4996', () => {
   });
 
   it('downloads a template with the required marker and a sample row', async () => {
-    localStorage.setItem('schema-forge-locale', 'en_US'); // ETP-6719: the CSV separator follows the UI locale
+    localStorage.setItem('schema-forge-locale', 'en_US'); // ETP-6719: the CSV is ';' and decimal comma in every locale
     const createObjectURLSpy = vi.fn().mockReturnValue('blob:mock-url');
     const originalCreate = URL.createObjectURL;
     const originalRevoke = URL.revokeObjectURL;
@@ -514,7 +514,7 @@ describe('ImportDialog — ETP-4996', () => {
         simSearchFn={vi.fn()} onImported={() => {}} />);
       fireEvent.click(screen.getByTestId('ImportDialog__downloadTemplate'));
       const csv = await createObjectURLSpy.mock.calls[0][0].text();
-      expect(csv).toBe('codigo *,nombre *,precio\nSKU-1001,Tornillo M8,"12,50"');
+      expect(csv).toBe('codigo *;nombre *;precio\nSKU-1001;Tornillo M8;"12,50"');
     } finally {
       URL.createObjectURL = originalCreate;
       URL.revokeObjectURL = originalRevoke;
@@ -530,7 +530,7 @@ describe('ImportDialog — ETP-4996', () => {
    * and found a language they had not chosen.
    */
   it('writes the sample row in the session language when the window declares exampleKeys', async () => {
-    localStorage.setItem('schema-forge-locale', 'en_US'); // ETP-6719: the CSV separator follows the UI locale
+    localStorage.setItem('schema-forge-locale', 'en_US'); // ETP-6719: the CSV is ';' and decimal comma in every locale
     const createObjectURLSpy = vi.fn().mockReturnValue('blob:mock-url');
     const originalCreate = URL.createObjectURL;
     const originalRevoke = URL.revokeObjectURL;
@@ -551,7 +551,7 @@ describe('ImportDialog — ETP-4996', () => {
         onImported={() => {}} translate={(key) => dictionary[key]} />);
       fireEvent.click(screen.getByTestId('ImportDialog__downloadTemplate'));
       const csv = await createObjectURLSpy.mock.calls[0][0].text();
-      expect(csv.split('\n')[1]).toBe('SKU-1001,Hex bolt M8,12.50');
+      expect(csv.split('\n')[1]).toBe('SKU-1001;Hex bolt M8;12,50');
     } finally {
       URL.createObjectURL = originalCreate;
       URL.revokeObjectURL = originalRevoke;
@@ -562,7 +562,7 @@ describe('ImportDialog — ETP-4996', () => {
   // cell: a template with an empty sample row teaches nothing, and `validateRow` would then
   // reject the very file the dialog handed out on its required columns.
   it('falls back to the declared example when the key is unknown or there is no translator', async () => {
-    localStorage.setItem('schema-forge-locale', 'en_US'); // ETP-6719: the CSV separator follows the UI locale
+    localStorage.setItem('schema-forge-locale', 'en_US'); // ETP-6719: the CSV is ';' and decimal comma in every locale
     const createObjectURLSpy = vi.fn().mockReturnValue('blob:mock-url');
     const originalCreate = URL.createObjectURL;
     const originalRevoke = URL.revokeObjectURL;
@@ -577,7 +577,7 @@ describe('ImportDialog — ETP-4996', () => {
         onImported={() => {}} translate={(key) => key} />);
       fireEvent.click(screen.getByTestId('ImportDialog__downloadTemplate'));
       const csv = await createObjectURLSpy.mock.calls[0][0].text();
-      expect(csv).toBe('codigo *,nombre *,precio\nSKU-1001,Tornillo M8,"12,50"');
+      expect(csv).toBe('codigo *;nombre *;precio\nSKU-1001;Tornillo M8;"12,50"');
     } finally {
       URL.createObjectURL = originalCreate;
       URL.revokeObjectURL = originalRevoke;
@@ -608,7 +608,7 @@ describe('ImportDialog — ETP-4996', () => {
     }
   });
 
-  it('en_US: the template still starts with the BOM but keeps "," and "." (ETP-6719)', async () => {
+  it('en_US: the template starts with the BOM and also uses ";" and a decimal comma (ETP-6719)', async () => {
     localStorage.setItem('schema-forge-locale', 'en_US');
     const createObjectURLSpy = vi.fn().mockReturnValue('blob:mock-url');
     const originalCreate = URL.createObjectURL;
@@ -624,7 +624,7 @@ describe('ImportDialog — ETP-4996', () => {
       fireEvent.click(screen.getByTestId('ImportDialog__downloadTemplate'));
       const bytes = new Uint8Array(await createObjectURLSpy.mock.calls[0][0].arrayBuffer());
       expect([...bytes.slice(0, 3)]).toEqual([0xef, 0xbb, 0xbf]);
-      expect(new TextDecoder('utf-8').decode(bytes)).toBe('codigo *,nombre *,precio\nSKU-1001,Tornillo M8,12.50');
+      expect(new TextDecoder('utf-8').decode(bytes)).toBe('codigo *;nombre *;precio\nSKU-1001;Tornillo M8;12,50');
     } finally {
       URL.createObjectURL = originalCreate;
       URL.revokeObjectURL = originalRevoke;
@@ -656,7 +656,7 @@ describe('ImportDialog — ETP-4996', () => {
   });
 
   it('writes the template in the session language and still maps it back', async () => {
-    localStorage.setItem('schema-forge-locale', 'en_US'); // ETP-6719: the CSV separator follows the UI locale
+    localStorage.setItem('schema-forge-locale', 'en_US'); // ETP-6719: the CSV is ';' and decimal comma in every locale
     const createObjectURLSpy = vi.fn().mockReturnValue('blob:mock-url');
     const originalCreate = URL.createObjectURL;
     const originalRevoke = URL.revokeObjectURL;
@@ -668,11 +668,11 @@ describe('ImportDialog — ETP-4996', () => {
         fieldLabelFn={(f) => f.label} />);
       fireEvent.click(screen.getByTestId('ImportDialog__downloadTemplate'));
       const csv = await createObjectURLSpy.mock.calls[0][0].text();
-      expect(csv.split('\n')[0]).toBe('Search Key *,Name *,Sales Price');
+      expect(csv.split('\n')[0]).toBe('Search Key *;Name *;Sales Price');
 
       // Round-trip: the localized header must map back onto its own field, or the very
       // template the dialog handed out would be un-importable in that language.
-      await uploadTo('Search Key *,Name *,Sales Price\nSKU-1,Widget,3.50', 'en.csv');
+      await uploadTo('Search Key *;Name *;Sales Price\nSKU-1;Widget;3,50', 'en.csv');
       expect(screen.getByTestId('ImportReviewQueue__statusFilterCount-ok').textContent).toContain('1');
     } finally {
       URL.createObjectURL = originalCreate;
