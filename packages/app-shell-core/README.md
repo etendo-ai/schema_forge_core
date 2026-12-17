@@ -85,6 +85,20 @@ The package still expects the host app to provide React, React Router, Radix UI,
 Lucide, Tailwind/PostCSS, and the peer dependencies listed in `package.json`.
 Generated contracts and generated windows remain outside this package by design.
 
+## Resizable `SheetContent` (ETP-6711)
+
+`SheetContent` (`components/ui/sheet.jsx`) can opt in to drag-to-resize. Off by default: without `resizable` the DOM and classes are unchanged.
+
+| Prop | Default | Notes |
+|---|---|---|
+| `resizable` | `false` | Right-side sheets only (ignored for other sides); inert below the `sm` breakpoint. |
+| `defaultWidth` | className width | Starting width in px. |
+| `minWidth` | `480` | px; width is clamped between this and 95vw. |
+| `storageKey` | none | Persists the width in `localStorage` (`sheet-width:<key>`). |
+| `resizeLabel` | translated `resizePanel` key, else "Resize panel" | Accessible label of the handle. |
+
+The handle is a `role="separator"` (arrows resize, Shift = bigger step, Home/End = max/min). Its look lives in `SheetResizeHandle`. The `resizePanel` key goes in `genericLabels` of the consumer app's locale files.
+
 ## Network failures (ETP-5424)
 
 `apiFetch` / `createApiFetch` never let the browser's `TypeError('Failed to fetch')`

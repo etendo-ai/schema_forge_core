@@ -423,7 +423,7 @@ describe('buildJsreportHelpersString — behavioural parity between the emitted 
       ['Total = 1+1'], ['texto, con coma'], ['con "comillas"'], ['line\nbreak'],
       ['=1+1,extra'], [''], [null], [undefined], [0], [42], ['a;b'], ['=a;b'],
     ],
-    // ETP-6719: the CSV separator and number cell follow meta.locale (es* -> ';' and ',' decimal).
+    // ETP-6719: the CSV separator and number cell ignore meta.locale (always ';' and ',' decimal).
     csvSep: [
       [{ data: { root: { meta: { locale: 'es_ES' } } } }], [{ data: { root: { meta: { locale: 'es_AR' } } } }],
       [{ data: { root: { meta: { locale: 'en_US' } } } }], [{ data: { root: { meta: {} } } }],
@@ -467,6 +467,7 @@ describe('buildJsreportHelpersString — behavioural parity between the emitted 
       [NaN], [Infinity], [-Infinity], [null], [undefined], [''], ['abc'], [1e21], [-3]],
     numCellType: [[0], [12.5], ['12.5'], [NaN], [Infinity], [-Infinity], [null], [undefined], [''], ['abc']],
     fixed2: [[1e-12], [-0.005], [12.345], ['12.3'], [5], [NaN], [Infinity], [null], [undefined], [''], [1234567.891]],
+    fixed1: [[0], [-0], [5.05], [-12.34], [0.04], [-0.04], [-0.05], ['7.25'], [1.005e0], [NaN], [Infinity], [-Infinity], [null], [undefined], [''], [1e21]],
     parseJson: [['[1,2]'], ['{"a":1}'], ['nope'], [''], [null], [undefined], [{ a: 1 }], [5]],
     periodSpan: [[2, 'sly'], [2, 'prev'], [7, 'none'], [1, undefined], [0, 'sly']],
   };
@@ -675,9 +676,9 @@ describe('buildJsreportHelpersString — source guard against the minification-u
   });
 });
 
-describe('canonical round2 / numCellType / fixed2 (ETP-6084)', () => {
+describe('canonical round2 / numCellType / fixed2 / fixed1 (ETP-6084, ETP-6417)', () => {
   const h = createReportHelpers();
-  const built = evalBuiltHelpers(buildJsreportHelpersString(), ['round2', 'numCellType', 'fixed2']);
+  const built = evalBuiltHelpers(buildJsreportHelpersString(), ['round2', 'numCellType', 'fixed2', 'fixed1']);
   for (const [label, api] of [['live', h], ['emitted', built]]) {
     it(`${label}: round2 caps at 2 decimals, half away from zero, no -0, blank and non-finite are an empty cell`, () => {
       assert.equal(api.round2(1e-12), 0);
@@ -704,11 +705,17 @@ describe('canonical round2 / numCellType / fixed2 (ETP-6084)', () => {
       assert.equal(api.fixed2(1234567.891), '1234567.89');
       for (const v of [NaN, Infinity, null, undefined, '']) assert.equal(api.fixed2(v), '');
     });
+
+    it(`${label}: fixed1 is one decimal with a dot, half away from zero, never -0.0, '' for no value`, () => {
+      const cases = [[0, '0.0'], [-0, '0.0'], [5.05, '5.1'], [-12.34, '-12.3'], [0.04, '0.0'], [-0.04, '0.0'], [-0.05, '-0.1'], ['7.25', '7.3']];
+      for (const [input, out] of cases) assert.equal(api.fixed1(input), out, String(input));
+      for (const v of [NaN, Infinity, -Infinity, null, undefined, '']) assert.equal(api.fixed1(v), '', String(v));
+    });
   }
 
   it('a per-report helpers.js declaring round2 / numCellType / fixed2 is stripped: the canonical one wins', () => {
     const out = buildJsreportHelpersString('function round2(v) { return 0; }\nfunction numCellType() { return "x"; }\nfunction fixed2() { return "x"; }\nfunction mine() { return 1; }');
-    for (const n of ['round2', 'numCellType', 'fixed2']) assert.equal((out.match(new RegExp(`function ${n}\\(`, 'g')) || []).length, 1, n);
+    for (const n of ['round2', 'numCellType', 'fixed2', 'fixed1']) assert.equal((out.match(new RegExp(`function ${n}\\(`, 'g')) || []).length, 1, n);
     assert.match(out, /function mine\(/);
     assert.equal(evalBuiltHelpers(out, ['round2']).round2(NaN), '');
   });
@@ -720,18 +727,19 @@ describe('csvSep / csvNum / csvField — locale CSV (ETP-6719)', () => {
   const { csvSep, csvNum, csvField } = createReportHelpers();
   const opt = (locale) => ({ data: { root: { meta: { locale } } } });
 
-  it('csvSep is ";" for es_*, "," for anything else or a missing locale', () => {
-    assert.equal(csvSep(opt('es_ES')), ';');
-    assert.equal(csvSep(opt('es_AR')), ';');
-    assert.equal(csvSep(opt('en_US')), ',');
-    assert.equal(csvSep(opt(undefined)), ',');
-    assert.equal(csvSep({}), ',');
+  it('csvSep is ";" whatever the locale, including en_US and a missing one', () => {
+    for (const locale of ['es_ES', 'es_AR', 'en_US', 'fr_FR', '', undefined]) assert.equal(csvSep(opt(locale)), ';', String(locale));
+    assert.equal(csvSep({}), ';');
+    assert.equal(csvSep(), ';');
   });
 
-  it('csvNum writes a plain number with the locale decimal, never neutralized', () => {
-    assert.equal(csvNum(-57.27, opt('es_ES')), '-57,27');
-    assert.equal(csvNum('2504.85', opt('es_ES')), '2504,85');
-    assert.equal(csvNum(-57.27, opt('en_US')), '-57.27');
+  it('csvNum writes a plain number with a decimal comma in every locale, never neutralized', () => {
+    for (const locale of ['es_ES', 'en_US', 'fr_FR', undefined]) {
+      assert.equal(csvNum(-57.27, opt(locale)), '-57,27', String(locale));
+      assert.equal(csvNum('2504.85', opt(locale)), '2504,85', String(locale));
+    }
+    assert.equal(csvNum(-57.27, {}), '-57,27');
+    assert.equal(csvNum(-57.27), '-57,27');
   });
 
   it('csvNum sends a non-number through csvField and leaves null/empty empty', () => {

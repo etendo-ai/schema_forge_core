@@ -9,7 +9,7 @@ describe('buildTemplateCsv', () => {
       { target: 'name', label: 'Commercial Name', aliases: ['nombre comercial', 'razon social'] },
       { target: 'etgoEmail', label: 'Email (Company)', aliases: ['email', 'correo', 'e-mail'] },
     ];
-    assert.equal(buildTemplateCsv(fields), 'nombre comercial,email');
+    assert.equal(buildTemplateCsv(fields), 'nombre comercial;email');
   });
 
   it('falls back to the field label when it has no aliases', () => {
@@ -43,7 +43,7 @@ describe('buildTemplateCsv — ETP-4996: required marker, example row, session l
       { target: 'searchKey', label: 'Search Key', aliases: ['codigo'], required: true },
       { target: 'description', label: 'Description', aliases: ['descripcion'] },
     ];
-    assert.equal(buildTemplateCsv(fields), 'codigo *,descripcion');
+    assert.equal(buildTemplateCsv(fields), 'codigo *;descripcion');
   });
 
   it('writes headers in the session language when a resolver is supplied', () => {
@@ -66,9 +66,8 @@ describe('buildTemplateCsv — ETP-4996: required marker, example row, session l
       { target: 'searchKey', aliases: ['codigo'], required: true, example: 'SKU-1001' },
       { target: 'salesPrice', aliases: ['precio'], example: '12,50' },
     ];
-    // The es-ES decimal comma has to survive into the file as data, not split the row —
-    // the sample row goes through the same csvField quoting every export uses.
-    assert.equal(buildTemplateCsv(fields), 'codigo *,precio\nSKU-1001,"12,50"');
+    // A free-text example holding a comma is quoted by csvField like every export (the separator is ';').
+    assert.equal(buildTemplateCsv(fields), 'codigo *;precio\nSKU-1001;"12,50"');
   });
 
   it('leaves a cell blank in the sample row for a field with no example', () => {
@@ -76,7 +75,7 @@ describe('buildTemplateCsv — ETP-4996: required marker, example row, session l
       { target: 'searchKey', aliases: ['codigo'], example: 'SKU-1001' },
       { target: 'description', aliases: ['descripcion'] },
     ];
-    assert.equal(buildTemplateCsv(fields), 'codigo,descripcion\nSKU-1001,');
+    assert.equal(buildTemplateCsv(fields), 'codigo;descripcion\nSKU-1001;');
   });
 
   it('omits the sample row entirely when no field declares an example', () => {
@@ -197,7 +196,7 @@ describe('resolveTemplateHeaders — a template must never carry a duplicate hea
   });
 });
 
-// ETP-6719 — the template follows the UI locale: separator and decimal of the example numbers.
+// ETP-6719 — the template is always ";" with a decimal comma, whatever the UI locale (QA 16/12).
 describe('buildTemplateCsv — locale (ETP-6719)', () => {
   const fields = [
     { target: 'name', label: 'Name', aliases: ['nombre'], example: 'Acme; SL' },
@@ -209,9 +208,9 @@ describe('buildTemplateCsv — locale (ETP-6719)', () => {
     assert.equal(buildTemplateCsv(fields, { locale: 'es_ES' }), 'nombre;precio;cantidad\n"Acme; SL";-12,50;3');
   });
 
-  it('en_US and no locale keep "," and ".", and quote the text holding ";"', () => {
-    const expected = 'nombre,precio,cantidad\n"Acme; SL",-12.50,3';
-    assert.equal(buildTemplateCsv(fields, { locale: 'en_US' }), expected);
+  it('en_US, fr_FR and no locale give the same ";" and decimal comma, and the text holding ";" is still quoted', () => {
+    const expected = 'nombre;precio;cantidad\n"Acme; SL";-12,50;3';
+    for (const locale of ['en_US', 'fr_FR', '', null]) assert.equal(buildTemplateCsv(fields, { locale }), expected, String(locale));
     assert.equal(buildTemplateCsv(fields), expected);
   });
 
