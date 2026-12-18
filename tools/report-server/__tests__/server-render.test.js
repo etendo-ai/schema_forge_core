@@ -169,6 +169,8 @@ describe('registerReportHelpers whitelist stability contract', () => {
     'sheetName',
     'csvSep',
     'csvNum',
+    // ETP-6711: the one-decimal Var. % helper of the Stock CSV / Excel templates.
+    'fixed1',
   ].sort();
 
   it('registers exactly the documented canonical helper set', () => {
@@ -262,7 +264,7 @@ describe('document-branding partial expansion (ETP-5013 regression)', () => {
 
     it('carries companyLogoDataUrl from fetchReportData through renderReport into the listing meta', () => {
       assert.match(serverSource, /const \{ contract, documentData, neoMeta = \{\}, companyLogoDataUrl \} = result/);
-      assert.match(serverSource, /companyLogoDataUrl,\s*\.\.\.neoMeta \}/,
+      assert.match(serverSource, /meta: \{[^}]*\bcompanyLogoDataUrl,[^}]*\.\.\.neoMeta\b/,
         'companyLogoDataUrl must reach buildTemplateData\'s listing-branch meta object');
     });
 

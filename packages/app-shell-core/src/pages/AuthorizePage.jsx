@@ -1,4 +1,4 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useRef, useEffect } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useAuth } from '../auth/index.js';
 import { NetworkError } from '../auth/networkError.js';
@@ -56,6 +56,9 @@ export default function AuthorizePage() {
   const [errorMessage, setErrorMessage] = useState('');
   const ui = useUI();
   const isEmbedded = searchParams.get('embedded') === '1';
+  // The in-flight authorization: aborted on unmount so a late response never touches state or window.
+  const inFlight = useRef(null);
+  useEffect(() => () => inFlight.current?.abort(), []);
 
   const clientId = searchParams.get('client_id');
   const redirectUri = searchParams.get('redirect_uri');
@@ -73,6 +76,10 @@ export default function AuthorizePage() {
   const trustInfo = REDIRECT_TRUST[redirectTrust.kind];
 
   async function handleAuthorize() {
+    inFlight.current?.abort();
+    const controller = new AbortController();
+    inFlight.current = controller;
+    const { signal } = controller;
     setStatus('authorizing');
     setErrorMessage('');
     try {
@@ -85,6 +92,7 @@ export default function AuthorizePage() {
         method: 'POST',
         credentials: 'include',
         headers,
+        signal,
         body: JSON.stringify({
           client_id: clientId,
           redirect_uri: redirectUri,
@@ -117,11 +125,13 @@ export default function AuthorizePage() {
           delay(REFRESH_WAIT_CAP_MS),
         ]);
         await Promise.all([delay(SUCCESS_DISPLAY_MS), refresh]);
+        if (signal.aborted) return;
         window.location.href = safeRedirectUrl;
       } else {
         throw new Error('No redirect URL received');
       }
     } catch (err) {
+      if (signal.aborted) return;
       setStatus('error');
       // ETP-5424 — a raw `fetch` rejects a dropped connection with the browser's English
       // `TypeError('Failed to fetch')`; show the same localized text apiFetch gives it.
