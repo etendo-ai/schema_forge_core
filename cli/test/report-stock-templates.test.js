@@ -247,10 +247,11 @@ describe('Stock templates render with the helpers the deployed report server reg
     });
   }
 
-  it('an English render uses "," and "." in the CSV: whole line, signed one-decimal percentage', () => {
+  // ETP-6719: the CSV is always ';' with a decimal comma, whatever the render locale (Excel opens it in one click).
+  it('an English render still uses ";" and "," in the CSV: whole line, signed one-decimal percentage', () => {
     const { data } = metaFor({ measure: 'value', thenBy: 'none' }, PCT_ROWS, 'en_US');
-    assert.equal(csvLine(csvOf(data), 'Less'), 'Alpha,SK-Less,Less,50.00,100.00,-50.00,-50.0');
-    assert.equal(csvLine(csvOf(data), 'Same'), 'Alpha,SK-Same,Same,37.50,37.50,0.00,0.0');
+    assert.equal(csvLine(csvOf(data), 'Less'), 'Alpha;SK-Less;Less;50,00;100,00;-50,00;-50,0');
+    assert.equal(csvLine(csvOf(data), 'Same'), 'Alpha;SK-Same;Same;37,50;37,50;0,00;0,0');
   });
 
   it('the movements and document drill templates render their rows', () => {

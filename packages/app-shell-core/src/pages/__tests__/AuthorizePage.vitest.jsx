@@ -246,6 +246,27 @@ describe('AuthorizePage', () => {
       fireEvent.click(screen.getByTestId('oauth-deny'));
       expect(mockRefreshToken).not.toHaveBeenCalled();
     });
+
+    // A request that settles after the page is gone must not touch window or state (jsdom teardown race).
+    it('aborts the in-flight authorization request on unmount', async () => {
+      globalThis.fetch = vi.fn(() => new Promise(() => {}));
+      const { unmount } = renderPage();
+      await act(async () => { fireEvent.click(screen.getByTestId('oauth-authorize-submit')); });
+      const { signal } = globalThis.fetch.mock.calls[0][1];
+      expect(signal.aborted).toBe(false);
+      unmount();
+      expect(signal.aborted).toBe(true);
+    });
+
+    it('never navigates when the page unmounts during the success display', async () => {
+      mockRefreshToken.mockResolvedValue(undefined);
+      globalThis.fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ redirect_url: REDIRECT }) });
+      const { unmount } = renderPage();
+      await act(async () => { fireEvent.click(screen.getByTestId('oauth-authorize-submit')); });
+      unmount();
+      await advance(5000);
+      expect(window.location.href).toBe('');
+    });
   });
 
   describe('OAuth consent view', () => {

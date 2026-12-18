@@ -122,8 +122,13 @@ export function createReportHelpers({ numberFormat } = {}) {
     _prevGroupValues = {};
   }
 
+  // A date-only value is a calendar date: split it, never `new Date()` it — that
+  // reads it as UTC midnight and shows the previous day under a negative UTC
+  // offset (CLAUDE.md date-only rule).
   function formatDate(value) {
     if (value == null || value === '') return '';
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(value));
+    if (m) return m[3] + '/' + m[2] + '/' + m[1];
     var d = new Date(value);
     if (isNaN(d.getTime())) return String(value);
     return new Intl.DateTimeFormat('en-GB', { day: '2-digit', month: '2-digit', year: 'numeric' }).format(d);
@@ -613,6 +618,8 @@ const JSREPORT_HELPER_SOURCES = {
 }`,
   formatDate: `function formatDate(value) {
   if (value == null || value === '') return '';
+  var m = /^(\\d{4})-(\\d{2})-(\\d{2})$/.exec(String(value));
+  if (m) return m[3] + '/' + m[2] + '/' + m[1];
   var d = new Date(value);
   if (isNaN(d.getTime())) return String(value);
   return new Intl.DateTimeFormat('en-GB', { day: '2-digit', month: '2-digit', year: 'numeric' }).format(d);
