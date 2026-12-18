@@ -127,7 +127,7 @@ export function createReportHelpers({ numberFormat } = {}) {
   // offset (CLAUDE.md date-only rule).
   function formatDate(value) {
     if (value == null || value === '') return '';
-    var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(value));
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(value));
     if (m) return m[3] + '/' + m[2] + '/' + m[1];
     var d = new Date(value);
     if (isNaN(d.getTime())) return String(value);
