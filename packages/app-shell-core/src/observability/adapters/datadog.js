@@ -38,6 +38,11 @@
  * or stack, so `beforeSend` also reads the SDK's domain context (`context.error`, the original
  * reason) and tags the event with `unhandled_reason_type` (and the `Error` name, when it is
  * well formed). Only a closed vocabulary is ever sent, never the reason's values or keys.
+ *
+ * Unhandled errors that another telemetry SDK throws internally (AWS CloudWatch RUM prefixes
+ * its own with `CWR: `, e.g. a failed Cognito identity request) are dropped: they are failures
+ * of the monitoring transport, not application errors. The prefixes are a closed list
+ * (`TELEMETRY_SDK_ERROR_PREFIXES`); adding one is a deliberate change.
  */
 import { normalizeRoute, resolveTrustedKeys, sanitizeStack, sanitizeValue } from '../sanitize.js';
 import { safeWarn } from './shared.js';
@@ -51,6 +56,8 @@ export const DATADOG_FEATURE_FLAG_EVENTS = ['vital', 'action', 'long_task', 'res
 // Flag evaluations made before init() (the flag provider usually answers first) are replayed
 // once the SDK is up; bounded so a misbehaving caller cannot grow it without limit.
 const MAX_PENDING_FLAG_EVALUATIONS = 100;
+// Prefixes that other telemetry SDKs put on the errors they raise internally (aws-rum-web: `CWR: `).
+export const TELEMETRY_SDK_ERROR_PREFIXES = Object.freeze(['CWR: ']);
 const SAFE_ERROR_NAME = /^[A-Za-z][A-Za-z0-9]{0,40}$/;
 
 /** A 0–100 sample rate; anything unparseable falls back to the default. */
@@ -237,6 +244,21 @@ function safeDescribeRejectionReason(reason) {
 }
 
 /**
+ * True for an unhandled error raised internally by another telemetry SDK (see
+ * `TELEMETRY_SDK_ERROR_PREFIXES`). Reads only the event type, its handling and the start of the
+ * message; never throws (an event it cannot read is kept).
+ */
+export function isTelemetrySdkError(event) {
+  try {
+    if (event?.type !== 'error' || event.error?.handling !== 'unhandled') return false;
+    const message = event.error.message;
+    return typeof message === 'string' && TELEMETRY_SDK_ERROR_PREFIXES.some((prefix) => message.startsWith(prefix));
+  } catch {
+    return false;
+  }
+}
+
+/**
  * @param {object} options
  * @param {() => Promise<{datadogRum: object, reactPlugin?: Function}>} options.loadSdk
  *   Lazy loader for the injected SDK modules.
@@ -302,6 +324,8 @@ export function createDatadogAdapter({
   // drop views), so the one that ends with a kill must be clean too.
   function beforeSend(event, domainContext) {
     try {
+      // Before sanitizing, so the scrubbing cannot alter the prefix; error events can be dropped.
+      if (isTelemetrySdkError(event)) return false;
       sanitizeDatadogEvent(event, policy);
       if (event.type === 'error' && event.error?.handling === 'unhandled' && domainContext && 'error' in domainContext) {
         const { type, name } = safeDescribeRejectionReason(domainContext.error);

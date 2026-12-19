@@ -149,5 +149,11 @@ to fail against the previous provider code.
 - **Datadog error causes.** `error.causes` is not in the SDK's modifiable list, so a cause
   cannot be scrubbed in `beforeSend`: an error whose cause messages or stacks the sanitizers
   would change is dropped whole. Errors reported through the gateway carry no causes.
+- **Datadog: internal errors of other telemetry SDKs.** An unhandled error whose message starts
+  with a prefix of the closed list `TELEMETRY_SDK_ERROR_PREFIXES` (`CWR: `, from AWS
+  CloudWatch RUM, e.g. a failed Cognito identity request) is dropped in `beforeSend`: it is a
+  failure of the monitoring transport, not of the app. A real identity pool failure is therefore
+  seen in CloudWatch RUM / Cognito metrics, not in Datadog Error Tracking. Adding a prefix is a
+  deliberate change to that list.
 - **Rate limits and the 7-day observation window** in the ticket depend on the providers'
   own configuration and are outside this repository.
