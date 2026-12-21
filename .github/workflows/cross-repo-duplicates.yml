@@ -28,9 +28,16 @@ jobs:
           HEAD_REF: ${{ github.head_ref }}
         run: |
           ref=main
-          if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$HEAD_REF" ] \
-            && git ls-remote --exit-code --heads https://github.com/etendo-ai/etendo_schema_forge "$HEAD_REF" > /dev/null; then
-            ref="$HEAD_REF"
+          if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$HEAD_REF" ]; then
+            # Full ref name: a bare pattern matches by suffix (ETP-1 would match feature/ETP-1).
+            status=0
+            git ls-remote --exit-code --heads https://github.com/etendo-ai/etendo_schema_forge \
+              "refs/heads/$HEAD_REF" > /dev/null || status=$?
+            if [ "$status" -eq 0 ]; then
+              ref="$HEAD_REF"
+            elif [ "$status" -ne 2 ]; then
+              echo "::warning::git ls-remote failed with exit code $status; checking against main"
+            fi
           fi
           echo "Checking against etendo_schema_forge@$ref"
           echo "ref=$ref" >> "$GITHUB_OUTPUT"
