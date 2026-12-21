@@ -368,7 +368,7 @@ export function RegisterStep({ config, stepData, onNext, onBack, goToStep, setTo
   // again after the hint's wait does the same, with nothing kept.
   if (checkEmailSentTo) {
     return (
-      <AuthShell {...shellProps} data-testid="AuthShell__79cf84">
+      <AuthShell data-testid="AuthShell__79cf84" {...shellProps}>
         <div className="space-y-5" data-testid="register-check-email">
           <div className="flex h-12 w-12 items-center justify-center rounded-full bg-emerald-50 text-emerald-600">
             <EnvelopeSimpleIcon className="h-6 w-6" aria-hidden="true" data-testid="CheckEmailEnvelope__79cf84" />
@@ -393,9 +393,7 @@ export function RegisterStep({ config, stepData, onNext, onBack, goToStep, setTo
   }
 
   return (
-    <AuthShell
-      {...shellProps}
-      data-testid="AuthShell__79cf84">
+    <AuthShell data-testid="AuthShell__79cf84" {...shellProps}>
       <div className="mb-10">
         <h1 className="text-3xl font-semibold tracking-[-0.06em] text-slate-900 sm:text-[2.7rem] sm:leading-[1.04]">
           {ui('onboardingRegisterTitle')}
