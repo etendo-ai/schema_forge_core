@@ -231,7 +231,8 @@ describe('report-server helpers', () => {
     it('splits pipe-separated display values', () => {
       const result = filterAndTransformParams(
         { warehouse: 'ids', _display_warehouse: 'WH1 | WH2 | WH3' },
-        { parameters: [] },
+        // An undeclared param never prints (ETP-5013 follow-up), so the contract declares it.
+        { parameters: [{ name: 'warehouse' }] },
       );
       assert.equal(result[0].value, 'WH1, WH2, WH3');
     });
@@ -239,7 +240,7 @@ describe('report-server helpers', () => {
     it('resolves groupBy dimension label', () => {
       const result = filterAndTransformParams(
         { groupBy: 'bpartner' },
-        { parameters: [{ name: 'dim', groupByValue: 'bpartner', label: { en_US: 'Business Partner' } }] },
+        { parameters: [{ name: 'groupBy' }, { name: 'dim', groupByValue: 'bpartner', label: { en_US: 'Business Partner' } }] },
       );
       assert.equal(result[0].value, 'Business Partner');
     });
@@ -503,7 +504,8 @@ describe('report i18n', () => {
   });
 
   it("resolves a groupBy chip's VALUE to its dimension label, in the requested locale", () => {
-    const [chip] = filterAndTransformParams({ groupBy: 'wh' }, contract, 'es_ES');
+    const withGroupBy = { ...contract, parameters: [{ name: 'groupBy' }, ...contract.parameters] };
+    const [chip] = filterAndTransformParams({ groupBy: 'wh' }, withGroupBy, 'es_ES');
     assert.equal(chip.value, 'Almacén');
   });
 
