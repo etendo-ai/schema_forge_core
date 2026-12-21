@@ -784,6 +784,22 @@ describe('Balance Sheet answers (ETP-6083)', () => {
     assert.equal(res.status, 200, JSON.stringify(res.body));
     assert.deepEqual(res.body.rows[0].cells[0].result, { onTheFly: 40, posted: 60, sly: { onTheFly: 20, posted: 30 }, prev: { onTheFly: 0, posted: 0 } });
   });
+
+  it('a period split copies own_result_scope / own_result_from* onto cells[i].result (ETP-6405)', async () => {
+    writeContract('balance-sheet-splitp-scope', { ...BS, sql: { ...BS.sql, query: "SELECT 'T'", periodQuery: 'SELECT 1 FROM (VALUES __PERIODS__) b', splitQuery: 'x',
+      splitPeriodQuery: "SELECT 'BSSPLITPS' WHERE n = '__SPLITNODEID__' AND z IN (VALUES __PERIODS__)" } });
+    const pool = fakePool({ BSSPLITPS: [
+      { dimension_id: 'B1', dimension_name: 'Acme', idx: 0, own_amt: -100, own_amt_sly: -50, own_amt_prev: 0, own_result: -40, own_result_sly: -20, own_result_prev: -5,
+        own_result_scope: 'prior', own_result_from: '2024-01-01', own_result_from_sly: '2023-01-01', own_result_from_prev: '' },
+    ] });
+    const res = await call('balance-sheet-splitp-scope', { pool, body: { params: { periods: '2026-01-01..2026-03-31|2025-01-01..2025-03-31|2025-10-01..2025-12-31', columns: 'total', splitBy: 'bpartner', splitNodeId: 'r129', splitSign: 'C' } } });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.deepEqual(res.body.rows[0].cells[0].result, {
+      onTheFly: 40, posted: 60, scope: 'prior', from: '2024-01-01',
+      sly: { onTheFly: 20, posted: 30, scope: 'prior', from: '2023-01-01' },
+      prev: { onTheFly: 5, posted: -5, scope: 'prior' }, // empty from is dropped
+    });
+  });
 });
 
 // ETP-6417 — the Stock report: a `tree: 'groups'` contract answered as a grouped listing, and a drill contract
