@@ -543,13 +543,18 @@ The shared report helpers live in the published `@etendo-ai/schema-forge-cli` pa
 package instead of keeping copies (ETP-4980), once it pins a release that contains them. The
 report-server image is assembled from a core checkout (`cli/src` is copied whole), so it
 does not depend on that pin. Until `etendo_schema_forge` drops its remaining copies under
-`templates/reports/helpers/`, the check below compares them with the moved modules. Do not run
-`make sync-report-helpers` there in the meantime: it would recreate the helpers and
-`parity.json` under core's `templates/`.
+`templates/reports/helpers/`, the check below compares them with the moved modules.
+`etendo_schema_forge` retired its old `make sync-report-helpers` target (ETP-6862); if an
+older checkout still has it, do not run it: it would recreate the helpers and `parity.json`
+under core's `templates/`.
 
 `scripts/check-cross-repo-duplicates.mjs <schema_forge checkout>` (CI:
 `cross-repo-duplicates.yml`, on core PRs and daily) fails when a source path exists in both
-repos and is not registered in `scripts/cross-repo-duplicates.json`. Divergent pairs are
+repos and is not registered in `scripts/cross-repo-duplicates.json`. On a PR it checks out the
+`etendo_schema_forge` branch with the same name when one exists, otherwise `main`, so a
+cross-repo fix goes green as soon as both sides are pushed on matching branches; a schema_forge
+branch pushed after the core PR was opened is picked up by re-running the job. The daily and
+manual runs always check `main`. Divergent pairs are
 pinned by per-side sha256, so any further change on either side needs a reviewed registry
 update. Never fix a divergence by copying a whole file over the other: port the missing
 hunk, or move the module into a published package.

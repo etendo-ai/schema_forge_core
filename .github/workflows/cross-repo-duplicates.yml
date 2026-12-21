@@ -2,7 +2,8 @@ name: Cross-repo Duplicates
 
 on:
   pull_request:
-    types: [opened, synchronize]
+    # Re-running the job or reopening the PR picks up a schema_forge branch pushed after the core PR was opened.
+    types: [opened, synchronize, reopened]
     branches: [main, develop, 'epic/**']
   # A fix that lands only in schema_forge (the ETP-4898 scenario) never touches a core PR,
   # so also check the two default branches daily. The matching workflow in schema_forge is
@@ -17,9 +18,27 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # On a PR, compare against the schema_forge branch with the same name when it exists,
+      # so a cross-repo fix is green before the schema_forge side reaches main (ETP-6862).
+      # Scheduled and manual runs keep checking main.
+      - name: Pick schema_forge ref
+        id: sf-ref
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          HEAD_REF: ${{ github.head_ref }}
+        run: |
+          ref=main
+          if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$HEAD_REF" ] \
+            && git ls-remote --exit-code --heads https://github.com/etendo-ai/etendo_schema_forge "$HEAD_REF" > /dev/null; then
+            ref="$HEAD_REF"
+          fi
+          echo "Checking against etendo_schema_forge@$ref"
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+
       - uses: actions/checkout@v4
         with:
           repository: etendo-ai/etendo_schema_forge
+          ref: ${{ steps.sf-ref.outputs.ref }}
           path: schema_forge
 
       - uses: actions/setup-node@v4
