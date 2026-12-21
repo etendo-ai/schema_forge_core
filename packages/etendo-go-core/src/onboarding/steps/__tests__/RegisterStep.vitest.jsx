@@ -699,3 +699,111 @@ describe('RegisterStep capabilities propagation (ETP-5806)', () => {
     await waitFor(() => expect(setCapabilities).toHaveBeenCalledWith({}));
   });
 });
+
+// ETP-6782 — `/sws/go/session/register` answers `202 {status:'check_email'}` for a new address and
+// for a taken one alike, and opens no session. The step shows "check your inbox".
+describe('RegisterStep check-your-inbox answer (ETP-6782)', () => {
+  function submitValidForm(container) {
+    fireEvent.change(container.querySelector('#reg-name'), { target: { value: 'Ada' } });
+    typeEmail(container, VALID_EMAIL);
+    fireEvent.submit(container.querySelector('form'));
+  }
+
+  function renderWithTracking(props = {}) {
+    const track = vi.fn();
+    const handlers = {
+      setToken: vi.fn(),
+      handleRegisterSuccess: vi.fn(),
+      onRegistered: undefined,
+    };
+    const view = render(
+      <RegisterStep
+        config={{ apiBase: '', brandLabel: 'Etendo', track }}
+        stepData={{}}
+        {...handlers}
+        {...props}
+      />,
+    );
+    return { ...view, track, handlers };
+  }
+
+  it('shows the panel with the submitted address, no error, and opens no session', async () => {
+    api.registerAccount.mockResolvedValue({ status: 'check_email' });
+    const { container, handlers } = renderWithTracking();
+
+    submitValidForm(container);
+
+    const panel = await screen.findByTestId('register-check-email');
+    expect(panel.textContent).toContain('onboardingRegisterCheckEmailTitle');
+    expect(panel.textContent).toContain('onboardingRegisterCheckEmailHint');
+    expect(handlers.setToken).not.toHaveBeenCalled();
+    expect(handlers.handleRegisterSuccess).not.toHaveBeenCalled();
+    expect(container.querySelector('form')).toBeNull();
+    expect(screen.queryByText('onboardingRegisterFailed')).toBeNull();
+  });
+
+  it('tracks its own event, never an auth success, so the auth metrics count real sessions', async () => {
+    api.registerAccount.mockResolvedValue({ status: 'check_email' });
+    const { container, track } = renderWithTracking();
+
+    submitValidForm(container);
+    await screen.findByTestId('register-check-email');
+
+    const events = track.mock.calls.map(call => call[0]);
+    expect(events).toContain('onboarding_register_check_email');
+    expect(events).not.toContain('onboarding_auth_succeeded');
+    expect(events).not.toContain('onboarding_auth_failed');
+  });
+
+  it('offers no "send again": nothing of the submission is kept for a re-post', async () => {
+    api.registerAccount.mockResolvedValue({ status: 'check_email' });
+    const { container } = renderWithTracking();
+
+    submitValidForm(container);
+    await screen.findByTestId('register-check-email');
+
+    expect(screen.queryByTestId('register-check-email-resend')).toBeNull();
+    expect(screen.getByTestId('register-check-email-back')).not.toBeNull();
+  });
+
+  it('brings the form back on "use a different email", prefilled but with the password empty', async () => {
+    api.registerAccount.mockResolvedValue({ status: 'check_email' });
+    const { container } = renderWithTracking({ askPassword: true });
+    fireEvent.change(container.querySelector('#reg-name'), { target: { value: 'Ada' } });
+    typeEmail(container, VALID_EMAIL);
+    typePassword(container, STRONG_PASSWORD);
+    fireEvent.submit(container.querySelector('form'));
+    await screen.findByTestId('register-check-email');
+
+    fireEvent.click(screen.getByTestId('register-check-email-back'));
+
+    expect(screen.queryByTestId('register-check-email')).toBeNull();
+    expect(container.querySelector('#reg-name').value).toBe('Ada');
+    expect(container.querySelector('#reg-email').value).toBe(VALID_EMAIL);
+    expect(container.querySelector('#reg-password').value).toBe('');
+  });
+
+  it('shows the form, not the panel, when the step is mounted again', async () => {
+    api.registerAccount.mockResolvedValue({ status: 'check_email' });
+    const first = renderWithTracking();
+    submitValidForm(first.container);
+    await screen.findByTestId('register-check-email');
+    first.unmount();
+
+    const { container } = renderWithTracking();
+
+    expect(screen.queryByTestId('register-check-email')).toBeNull();
+    expect(container.querySelector('form')).not.toBeNull();
+  });
+
+  it('still signs in on an answer that carries a credential (invitation or older backend)', async () => {
+    api.registerAccount.mockResolvedValue({ csrfToken: 'csrf', account: { name: 'Ada' } });
+    const { container, handlers, track } = renderWithTracking();
+
+    submitValidForm(container);
+
+    await waitFor(() => expect(handlers.setToken).toHaveBeenCalledWith('csrf'));
+    expect(screen.queryByTestId('register-check-email')).toBeNull();
+    expect(track.mock.calls.map(call => call[0])).toContain('onboarding_auth_succeeded');
+  });
+});

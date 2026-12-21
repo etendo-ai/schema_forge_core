@@ -31,6 +31,8 @@ export const AUTH_ERROR_UI_KEYS = {
   REGISTER_MISSING_FIELDS: 'onboardingRegisterMissingFields',
   REGISTER_EMPTY_FIELDS: 'onboardingRegisterEmptyFields',
   INVALID_EMAIL_FORMAT: 'onboardingInvalidEmailFormat',
+  // Kept for the server-to-server signup API, which still answers it. `/sws/go/session/register`
+  // no longer does (ETP-6782): registering a taken address answers like a new one.
   EMAIL_ALREADY_REGISTERED: 'onboardingEmailAlreadyRegistered',
   REGISTER_SERVER_ERROR: 'onboardingRegisterServerError',
   LOGIN_MISSING_FIELDS: 'onboardingLoginMissingFields',
@@ -204,6 +206,9 @@ function withHubSpotContext(body, consentTexts = {}) {
  * @param {object} form the sign-up
  * @param {{ consentText?: string, communicationsText?: string }} [consentTexts] the consent texts
  *   on screen (ETP-6363)
+ * @returns {Promise<{status: 'check_email'}>} since ETP-6782 the app backend answers
+ *   `202 {status:'check_email'}` with no credential and no account, for a new and for a taken
+ *   address alike: the session comes from the link in the mailed message.
  */
 export async function registerAccount(fetchImpl, baseUrl, form, consentTexts) {
   const response = await fetchImpl(`${baseUrl}/sws/go/session/register`, {
