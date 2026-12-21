@@ -289,22 +289,25 @@ export function createReportHelpers({ numberFormat } = {}) {
     return months[lang][month] + ' ' + year + star;
   }
 
-  // Bucket order for Excel / CSV: the periods first, the range total (idx 0) last.
-  function periodOrder(periods) {
+  // Bucket order for Excel / CSV: the periods first, the range total (idx 0) last. ETP-6292: `includeTotal`
+  // false leaves the range out (a balance at a date, whose last column already is the range).
+  function periodOrder(periods, includeTotal) {
     var all = (periods || []).map(function(p) { return p.idx; });
-    return all.filter(function(i) { return i !== 0; }).concat(all.filter(function(i) { return i === 0; }));
+    return all.filter(function(i) { return i !== 0; }).concat((includeTotal === false || includeTotal === 'false') ? [] : all.filter(function(i) { return i === 0; }));
   }
 
   // The PDF pages with the range total last: the engine's pages hold idx 0 first, so flatten,
-  // move it to the end and cut again at the engine's page size.
-  function periodPages(columnPages, pageSize) {
+  // move it to the end and cut again at the engine's page size. ETP-6292: `maxPerPage` is the template's
+  // own cap (default 7) and `includeTotal` false leaves the range out; both optional, so older calls are unchanged.
+  function periodPages(columnPages, pageSize, maxPerPage, includeTotal) {
     // The engine's page size (meta.columnPageSize); a Handlebars call without it passes the options object.
     var size = typeof pageSize === 'number' && pageSize > 0 ? pageSize : ((columnPages || [])[0] || []).length || 1;
+    const cap = typeof maxPerPage === 'number' && maxPerPage > 0 ? maxPerPage : 7;
     var flat = [].concat.apply([], columnPages || []);
-    var ordered = flat.filter(function(i) { return i !== 0; }).concat(flat.filter(function(i) { return i === 0; }));
+    const ordered = flat.filter(function(i) { return i !== 0; }).concat((includeTotal === false || includeTotal === 'false') ? [] : flat.filter(function(i) { return i === 0; }));
     // At most 7 groups fit a landscape page at 8 pt with 12-character amounts (measured, ETP-6239): a
     // no-comparison PDF asks for every group on one page, so cut it in as even pages as the cap allows.
-    size = Math.max(1, Math.ceil(ordered.length / Math.max(1, Math.ceil(ordered.length / Math.min(size, 7)))));
+    size = Math.max(1, Math.ceil(ordered.length / Math.max(1, Math.ceil(ordered.length / Math.min(size, cap)))));
     var pages = [];
     for (var i = 0; i < ordered.length; i += size) pages.push(ordered.slice(i, i + size));
     return pages;
@@ -762,17 +765,18 @@ const JSREPORT_HELPER_SOURCES = {
   if (columns === 'quarter') return (lang === 'es' ? 'T' : 'Q') + (Math.floor(month / 3) + 1) + ' ' + year + star;
   return months[lang][month] + ' ' + year + star;
 }`,
-  periodOrder: `function periodOrder(periods) {
+  periodOrder: `function periodOrder(periods, includeTotal) {
   var all = (periods || []).map(function(p) { return p.idx; });
-  return all.filter(function(i) { return i !== 0; }).concat(all.filter(function(i) { return i === 0; }));
+  return all.filter(function(i) { return i !== 0; }).concat((includeTotal === false || includeTotal === 'false') ? [] : all.filter(function(i) { return i === 0; }));
 }`,
-  periodPages: `function periodPages(columnPages, pageSize) {
+  periodPages: `function periodPages(columnPages, pageSize, maxPerPage, includeTotal) {
   var size = typeof pageSize === 'number' && pageSize > 0 ? pageSize : ((columnPages || [])[0] || []).length || 1;
+  var cap = typeof maxPerPage === 'number' && maxPerPage > 0 ? maxPerPage : 7;
   var flat = [].concat.apply([], columnPages || []);
-  var ordered = flat.filter(function(i) { return i !== 0; }).concat(flat.filter(function(i) { return i === 0; }));
+  var ordered = flat.filter(function(i) { return i !== 0; }).concat((includeTotal === false || includeTotal === 'false') ? [] : flat.filter(function(i) { return i === 0; }));
   // At most 7 groups fit a landscape page at 8 pt with 12-character amounts (measured, ETP-6239): a
   // no-comparison PDF asks for every group on one page, so cut it in as even pages as the cap allows.
-  size = Math.max(1, Math.ceil(ordered.length / Math.max(1, Math.ceil(ordered.length / Math.min(size, 7)))));
+  size = Math.max(1, Math.ceil(ordered.length / Math.max(1, Math.ceil(ordered.length / Math.min(size, cap)))));
   var pages = [];
   for (var i = 0; i < ordered.length; i += size) pages.push(ordered.slice(i, i + size));
   return pages;
