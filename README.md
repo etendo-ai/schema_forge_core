@@ -551,7 +551,8 @@ under core's `templates/`.
 `scripts/check-cross-repo-duplicates.mjs <schema_forge checkout>` (CI:
 `cross-repo-duplicates.yml`, on core PRs and daily) fails when a source path exists in both
 repos and is not registered in `scripts/cross-repo-duplicates.json`. On a PR it checks out the
-`etendo_schema_forge` branch with the same name when one exists, otherwise `main`, so a
+`etendo_schema_forge` branch with the same name when one exists, otherwise `main` (if the
+branch lookup itself fails, it also falls back to `main` and logs a `::warning::`), so a
 cross-repo fix goes green as soon as both sides are pushed on matching branches; a schema_forge
 branch pushed after the core PR was opened is picked up by re-running the job. The daily and
 manual runs always check `main`. Divergent pairs are
