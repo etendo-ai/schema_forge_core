@@ -18,7 +18,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@etendo-ai/app-shell-core/i18n', () => ({
   useUI: () => (key, params = {}) => {
-    const dictionary = { onboardingFieldTooLong: 'Must not exceed {max} characters' };
+    const dictionary = {
+      onboardingFieldTooLong: 'Must not exceed {max} characters',
+      onboardingRegisterCheckEmailBody: 'We sent a link to {email}',
+    };
     let text = dictionary[key] ?? key;
     Object.entries(params).forEach(([name, value]) => {
       text = text.replace(`{${name}}`, value);
@@ -735,6 +738,7 @@ describe('RegisterStep check-your-inbox answer (ETP-6782)', () => {
 
     const panel = await screen.findByTestId('register-check-email');
     expect(panel.textContent).toContain('onboardingRegisterCheckEmailTitle');
+    expect(panel.textContent).toContain(`We sent a link to ${VALID_EMAIL}`);
     expect(panel.textContent).toContain('onboardingRegisterCheckEmailHint');
     expect(handlers.setToken).not.toHaveBeenCalled();
     expect(handlers.handleRegisterSuccess).not.toHaveBeenCalled();
@@ -781,6 +785,9 @@ describe('RegisterStep check-your-inbox answer (ETP-6782)', () => {
     expect(container.querySelector('#reg-name').value).toBe('Ada');
     expect(container.querySelector('#reg-email').value).toBe(VALID_EMAIL);
     expect(container.querySelector('#reg-password').value).toBe('');
+    // The early return after the answer must have reset the loading state.
+    expect(container.querySelector('#reg-name').disabled).toBe(false);
+    expect(container.querySelector('#reg-email').disabled).toBe(false);
   });
 
   it('shows the form, not the panel, when the step is mounted again', async () => {
