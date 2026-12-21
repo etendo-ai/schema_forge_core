@@ -16,7 +16,7 @@
 import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { applyPlaceholders } from './report-sql.js';
-import { buildAccountReportTree, buildChartAccountTree, parseExpandedNodeIds, buildPeriodAccountTree, buildPeriodCell, addVariation, accountSignMultiplier, cleanAmount, resultSplit, resultFields, balanceFields, unmappedAccounts, hasResult } from './report-grouping.js';
+import { buildAccountReportTree, buildChartAccountTree, parseExpandedNodeIds, buildPeriodAccountTree, buildPeriodCell, addVariation, accountSignMultiplier, cleanAmount, resultSplit, resultFields, resultMeta, balanceFields, unmappedAccounts, hasResult } from './report-grouping.js';
 import { buildGroupsQueryAnswer } from './report-groups.js';
 import { assertNoPeriodsToken, buildPeriodValues, comparedPeriodsFor, substitutePeriods, hasPeriods, hullParams, SCREEN_MAX_BUCKETS } from './report-periods.js';
 import { withReportClient, acquireTenantSlot, isStatementTimeout, ReportTimeoutError, ReportCancelledError } from './report-db.js';
@@ -167,8 +167,10 @@ async function runPeriodSplit(pool, contract, { clientId, params, locale, period
       const signed = (v) => (Number(v) || 0) * multiplier;
       const cell = buildPeriodCell(signed(r?.own_amt), signed(r?.own_amt_sly), signed(r?.own_amt_prev), { sign, trend });
       if (hasResult(r?.own_result)) { // ETP-6083: the income-summary node's on-the-fly part
-        const part = (key, amount) => (hasResult(r[key]) ? resultSplit(amount, r[key], multiplier) : { onTheFly: 0, posted: amount });
-        cell.result = { ...resultSplit(cell.amount, r.own_result, multiplier), sly: part('own_result_sly', cell.sly.amount), prev: part('own_result_prev', cell.prev.amount) };
+        const part = (suffix, amount) => (hasResult(r[`own_result${suffix}`])
+          ? { ...resultSplit(amount, r[`own_result${suffix}`], multiplier), ...resultMeta(r.own_result_scope, r[`own_result_from${suffix}`]) }
+          : { onTheFly: 0, posted: amount });
+        cell.result = { ...part('', cell.amount), sly: part('_sly', cell.sly.amount), prev: part('_prev', cell.prev.amount) };
       }
       return cell;
     });

@@ -184,6 +184,8 @@ Both are opt-in and structural (no report id in code); a contract without them a
 
 Summary and formula nodes get none: only the node whose query returned the columns.
 
+**Result scope and start (ETP-6405).** A result row may also return `result_scope` (period queries: `own_result_scope`) and `result_from` / `result_from_ref` (period queries: `own_result_from` / `own_result_from_sly` / `own_result_from_prev`, as `'yyyy-MM-dd'` text). They are copied as is onto the matching split: `result.scope` / `result.from`, `resultRef.scope` / `resultRef.from`, `cells[i].result.scope`, `cells[i].result.from`, `.sly.from`, `.prev.from`. The core never reads them. The Balance Sheet uses them for its retained-earnings row: `scope: 'prior'` says the calculated part is the result of earlier fiscal years not yet regularized, and `from` is the first day it covers (the day after the last regularization, absent when there was none), so the client can open the matching Profit & Loss. A row without them is unchanged.
+
 ### Render side (`/render`)
 
 Both engines pass `periodRows` and `periodSpec` from `runReportSql` into `buildRenderAccountTree(rows, operandRows, params, contract, period)`, which builds the same period tree and keeps the rows of the export's `compareMode` (`none`, `sly`, `prev`; anything else is `none`; `selectPeriodMode`). The `hiddenCount` / `columns` / `compareMode` params are read from the request like `periods`.
