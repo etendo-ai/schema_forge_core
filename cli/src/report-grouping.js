@@ -305,11 +305,21 @@ export function resultSplit(amount, onTheFlyRaw, multiplier) {
   return { onTheFly, posted: cleanAmount((Number(amount) || 0) - onTheFly) };
 }
 
-/** `{ result, resultRef }` for a row whose query carried `result_onthefly` / `result_onthefly_ref`; `{}` otherwise (P&L et al. unchanged). */
+/**
+ * ETP-6405: what a result row says about itself, copied as the query gives it. `scope` names which result the
+ * on-the-fly part is ('prior': earlier fiscal years not yet regularized; absent: the current year's) and `from`
+ * ('yyyy-MM-dd' text) the first day it covers. The core never reads them; the client uses them to explain the row.
+ */
+export const resultMeta = (scope, from) => ({ ...(hasResult(scope) && { scope }), ...(hasResult(from) && { from }) });
+
+/**
+ * `{ result, resultRef }` for a row whose query carried `result_onthefly` / `result_onthefly_ref`; `{}` otherwise (P&L et al.
+ * unchanged). `result_scope` and `result_from` / `result_from_ref` ride along (ETP-6405).
+ */
 export function resultFields(row, amount, amountRef, multiplier) {
   const out = {};
-  if (hasResult(row.result_onthefly)) out.result = resultSplit(amount, row.result_onthefly, multiplier);
-  if (hasResult(row.result_onthefly_ref)) out.resultRef = resultSplit(amountRef, row.result_onthefly_ref, multiplier);
+  if (hasResult(row.result_onthefly)) out.result = { ...resultSplit(amount, row.result_onthefly, multiplier), ...resultMeta(row.result_scope, row.result_from) };
+  if (hasResult(row.result_onthefly_ref)) out.resultRef = { ...resultSplit(amountRef, row.result_onthefly_ref, multiplier), ...resultMeta(row.result_scope, row.result_from_ref) };
   return out;
 }
 
@@ -714,8 +724,10 @@ function runPeriodTrees(nodeRows, operandRows, periods, amountsByPeriod, treeOpt
     const amounts = amountsByPeriod.get(period.idx);
     const feed = (refKey) => nodeRows.map((n) => {
       const a = amounts?.get(n.node_id);
+      const suffix = refKey.slice('own_amt'.length);
       return { ...n, own_amt: a?.own_amt ?? 0, own_amt_ref: a?.[refKey] ?? 0,
-        result_onthefly: a?.own_result ?? null, result_onthefly_ref: a?.[`own_result${refKey.slice('own_amt'.length)}`] ?? null };
+        result_onthefly: a?.own_result ?? null, result_onthefly_ref: a?.[`own_result${suffix}`] ?? null,
+        result_scope: a?.own_result_scope ?? null, result_from: a?.own_result_from ?? null, result_from_ref: a?.[`own_result_from${suffix}`] ?? null };
     });
     const byId = (rows) => new Map(rows.map((r) => [r.node_id, r]));
     const sly = buildAccountReportTree(feed('own_amt_sly'), operandRows, treeOpts);

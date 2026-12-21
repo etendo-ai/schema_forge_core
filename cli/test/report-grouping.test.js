@@ -21,6 +21,7 @@ import {
   selectPeriodMode,
   buildBalanceBlock,
   balanceFields,
+  resultMeta,
   unmappedAccounts,
   cleanAmount,
   TRIAL_BALANCE_AMOUNT_FIELDS,
@@ -1371,6 +1372,35 @@ describe('Balance Sheet: result split and balance block (ETP-6083)', () => {
     });
     assert.equal(t.cap.cells[0].result, undefined);
     assert.equal(t.P.cells[0].result, undefined);
+  });
+
+  it('copies result_scope / result_from / result_from_ref onto result and resultRef (ETP-6405)', () => {
+    const nodes = NODES.map((x) => (x.node_id === 'r129' ? { ...x, result_scope: 'prior', result_from: '2024-01-01', result_from_ref: '2023-01-01' } : x));
+    const t = byId(buildAccountReportTree(nodes, [], {}));
+    assert.deepEqual(t.r129.result, { onTheFly: 120, posted: 180, scope: 'prior', from: '2024-01-01' });
+    assert.deepEqual(t.r129.resultRef, { onTheFly: 50, posted: 150, scope: 'prior', from: '2023-01-01' });
+  });
+
+  it('omits scope / from keys when null or empty, keeping the previous shape (ETP-6405)', () => {
+    const nodes = NODES.map((x) => (x.node_id === 'r129' ? { ...x, result_scope: null, result_from: '', result_from_ref: null } : x));
+    const t = byId(buildAccountReportTree(nodes, [], {}));
+    assert.deepEqual(t.r129.result, { onTheFly: 120, posted: 180 });
+    assert.deepEqual(t.r129.resultRef, { onTheFly: 50, posted: 150 });
+    assert.deepEqual(resultMeta(null, undefined), {});
+    assert.deepEqual(resultMeta('prior', null), { scope: 'prior' });
+  });
+
+  it('period rows feed own_result_scope / own_result_from(_sly|_prev) into cells[i].result (ETP-6405)', () => {
+    const periodRows = [
+      { account_id: 'r129', idx: 0, own_amt: -300, own_amt_sly: -200, own_amt_prev: -100, own_result: -120, own_result_sly: -50, own_result_prev: -10,
+        own_result_scope: 'prior', own_result_from: '2024-01-01', own_result_from_sly: '2023-01-01', own_result_from_prev: '2022-01-01' },
+    ];
+    const t = byId(buildPeriodAccountTree(NODES, [], periodRows, { periods: [{ idx: 0 }] }));
+    const r = t.r129.cells[0].result;
+    assert.equal(r.scope, 'prior');
+    assert.equal(r.from, '2024-01-01');
+    assert.equal(r.sly.from, '2023-01-01');
+    assert.equal(r.prev.from, '2022-01-01');
   });
 
   it('a contract without result columns is unchanged: no result anywhere', () => {
