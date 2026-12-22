@@ -17,7 +17,7 @@
  *   `in_report` (false = a zero-stock leaf the request leaves out of the table: it is counted by the KPIs
  *   "Productos sin stock" / "de N" and by nothing else) and `currency` (ISO code of the stock value, for the KPI).
  *   `no_history` (ETP-6711, true / 't' / 'true' / 1) marks a stockable product that never had a stock movement: its leaf has no
- *   warehouse (`warehouse_id` ''), qty 0 (qty_ref 0) and null cost / value. Under a warehouse level those leaves go into ONE synthetic
+ *   warehouse (`warehouse_id` ''), qty 0 (qty_ref 0); its cost and value follow the value rule below like any other leaf. Under a warehouse level those leaves go into ONE synthetic
  *   group (`warehouse:__no_history__`, always last); under any other grouping they stay where they are and the item carries
  *   `noHistory: true`. `in_report` still decides whether they are in the table (false: KPIs only).
  *
@@ -112,22 +112,12 @@ function commonUom(leaves) {
 
 /** A row of the SQL answer, as numbers. */
 function toLeaf(row, compare) {
-  const noHistory = isTrue(row.no_history);
-  if (noHistory) {
-    // Never moved: nothing in stock and nothing to cost. Value stays null (not 0): there is no figure to show.
-    return {
-      row, noHistory, qty: 0, value: null, unitCost: null,
-      qtyRef: compare ? 0 : null, valueRef: null, unitCostRef: null,
-    };
-  }
-  // ETP-6711: a value needs BOTH a cost and a quantity. The SQL answers `value` = qty x cost, so it is already null with no cost; a row
-  // with no quantity at all has no value either. It is 0 only when both exist (qty 0 with a cost, or cost 0): never invented here.
   const rawQty = num(row.qty);
   const qty = rawQty ?? 0;
   const qtyRef = compare ? (num(row.qty_ref) ?? 0) : null;
   return {
     row,
-    noHistory,
+    noHistory: isTrue(row.no_history),
     qty,
     value: rawQty === null ? null : num(row.value),
     unitCost: num(row.unit_cost),

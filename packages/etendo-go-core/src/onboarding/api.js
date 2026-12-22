@@ -36,6 +36,8 @@ export const AUTH_ERROR_UI_KEYS = {
   LOGIN_MISSING_FIELDS: 'onboardingLoginMissingFields',
   INVALID_CREDENTIALS: 'onboardingInvalidCredentials',
   LOGIN_SERVER_ERROR: 'onboardingLoginServerError',
+  // ETP-6902 — sign-in temporarily locked after repeated failures (429).
+  LOGIN_RATE_LIMITED: 'onboardingLoginRateLimited',
   INTERNAL_ERROR: 'onboardingConnectionError',
   // ETP-4798 — email ownership confirmation.
   EMAIL_NOT_VERIFIED: 'onboardingEmailNotVerified',

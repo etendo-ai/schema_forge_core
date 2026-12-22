@@ -378,7 +378,8 @@ describe('buildGroupedTree — unit of measure', () => {
   });
 });
 
-// ETP-6711 — a stockable product that never had a stock movement: a leaf with no warehouse, qty 0 and no value.
+// ETP-6711 — a stockable product that never had a stock movement: a leaf with no warehouse and qty 0; its cost and value
+// follow the value rule (value 0 with a cost, null without one).
 describe('buildGroupedTree — products with no stock history (ETP-6711)', () => {
   const never = (product, extra = {}) => ({
     warehouse_id: '', warehouse_name: '', category_id: 'c-Drinks', category_name: 'Drinks',
@@ -474,13 +475,29 @@ describe('buildGroupedTree — products with no stock history (ETP-6711)', () =>
     assert.deepEqual([tree.kpis.productsNoHistory, tree.kpis.productCount], [1, 4]);
   });
 
-  it('value and cost stay null, never NaN or 0, in the leaf, the group and the totals; variations are null', () => {
-    const tree = buildGroupedTree([never('Ghost')], { groupBy: 'warehouse', compare: true });
-    for (const r of [...tree.rows, tree.totals]) {
-      assert.deepEqual([r.value, r.valueVariation, r.valueVariationPct], [null, null, null]);
-    }
-    assert.equal(tree.rows[1].unit_cost, null);
-    assert.deepEqual([tree.rows[1].qty, tree.rows[1].qty_ref], [0, 0]);
+  // The SQL answers value = 0 x cost, so a cost gives value 0 and no cost gives null, at the stock date and at the compared one.
+  const COSTED = { unit_cost: 4, value: 0 };
+  for (const [title, extra, expected] of [
+    ['no cost: cost and value null, no variation', {}, { unit_cost: null, value: null, value_ref: null, valueVariation: null }],
+    ['a cost at both dates: value 0 and variation 0', { ...COSTED, unit_cost_ref: 3, value_ref: 0 }, { unit_cost: 4, value: 0, value_ref: 0, valueVariation: 0 }],
+    ['a cost only at the stock date: nothing to compare with', COSTED, { unit_cost: 4, value: 0, value_ref: null, valueVariation: null }],
+    ['a cost only at the compared date', { unit_cost_ref: 3, value_ref: 0 }, { unit_cost: null, value: null, value_ref: 0, valueVariation: null }],
+  ]) {
+    it(`comparing, ${title}; quantity 0 and no percentage, in the item, its group and the totals`, () => {
+      const tree = buildGroupedTree([never('Ghost', extra)], { groupBy: 'warehouse', compare: true });
+      const [group, item] = tree.rows;
+      for (const r of [group, item, tree.totals]) {
+        assert.deepEqual([r.qty, r.qty_ref, r.value, r.value_ref, r.valueVariation, r.valueVariationPct],
+          [0, 0, expected.value, expected.value_ref, expected.valueVariation, null]);
+      }
+      assert.equal(item.unit_cost, expected.unit_cost);
+    });
+  }
+
+  it('the synthetic group is worth 0 as soon as one of its products has a cost, null when none has', () => {
+    const valueOf = (rows) => noHistoryGroup(buildGroupedTree(rows, { groupBy: 'warehouse' }))[0].value;
+    assert.equal(valueOf([never('A'), never('B', COSTED)]), 0);
+    assert.equal(valueOf([never('A'), never('B')]), null);
   });
 
   it('all products without history: a single synthetic group; empty catalog: no group at all', () => {

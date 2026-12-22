@@ -40,6 +40,24 @@ Errors are `{ error, code }`:
 
 The dev plugin's render does not map NEO errors this way yet (it still answers 500); see follow-up: Dev report plugin parity for NEO client errors.
 
+## Compression and `Server-Timing` (ETP-6601)
+
+`cli/src/report-http.js`, production report server only (the dev plugin writes its own answers).
+
+- Every JSON answer of 1 KB or more is gzipped (level 1, off the event loop) when `Accept-Encoding` names gzip. It always carries `Vary: Accept-Encoding`. The HTML and binary answers of `/render` are not compressed here.
+- `/query` and a successful `/render` carry `Server-Timing`, in ms, so the browser's network panel shows where the time went. A request refused early carries only the marks it reached.
+
+| Mark | Route | Time spent in |
+|---|---|---|
+| `auth` | both | session lookup and report access check |
+| `wait` | `/query` | tenant queue and pool connection |
+| `org` | both | organization access check (on `/render` it includes reading the contract) |
+| `sql` | both | the report's SQL; on `/render` it includes the connection, the company logo, and the NEO call of a `source: 'neo'` report |
+| `serialize` | `/query` | building the answer, stringify and gzip |
+| `render` | `/render` | grouping, template and jsreport |
+
+`handleReportQuery` fills the optional `timings` dep; without it nothing is measured.
+
 ## One SQL runner
 
 `runReportSql(pool, contract, { clientId, params, locale, limit, mainSql })` runs the contract's main query plus the optional `openingQuery` and `operandsQuery`, with the same placeholder rules everywhere. `/query`, the report-server `/render` and the dev plugin's render all call it, so the screen and the exports read the same numbers. `limit` is spliced into the SQL text, so anything but a positive safe integer throws a `TypeError`.
@@ -51,6 +69,17 @@ The dev plugin's render does not map NEO errors this way yet (it still answers 5
 - `assertReportAccess(session, reportId, { etendoBase })` reads NEO `myreportaccess` (`SFMyReportAccess` in `com.etendoerp.go`). `governed` lists the report ids the Informes access catalog controls; `reportAccess` lists the ones the role can open (any tier). A governed report missing from `reportAccess` throws `403 REPORT_ACCESS_DENIED`. A report outside `governed` (a printable, a report open by design) passes.
 - Fail closed: a network error, a non-2xx answer or an unreadable body throws `502 REPORT_ACCESS_UNAVAILABLE`. It is never reported as 401 or 403.
 - Deploy skew: a backend that does not send `governed` yet (older `com.etendoerp.go`) is not enforced. Drop that branch once every environment runs the module version that sends it.
+
+### Answers remembered for 30 s (ETP-6601)
+
+The production server keeps the `/sws/go/session` and `myreportaccess` answers in memory for 30 s (`createAuthCache`, one per process), so a run of filter changes does not ask Tomcat each time. `/query` and `/render` use it; the selectors and the dev engine do not.
+
+- The key is a SHA-256 of the session cookie (plus `Origin`/`Referer` for the access answer). Changing role or environment rotates the cookie, so it applies at once.
+- It keeps the answer, not the verdict: the CSRF token, the report and the organization are checked on every request, the organization against the database.
+- Only a complete answer is kept: a 401, a 5xx, a network error, a session with no client or an access answer with no `governed` list is asked again.
+- The 30 s run from the answer; use does not extend them. At most 500 entries, the oldest leaves first.
+
+**Accepted delay:** for up to 30 s a holder of the cookie and its CSRF token can still read reports after the session is closed or revoked, the user's role changes or loses a report or an organization, or the company is blocked. The rest of the application is not affected.
 
 ## `expandedNodeIds` (`cli/src/report-grouping.js`)
 
@@ -239,11 +268,11 @@ A contract that declares `tree: 'groups'` and has `sql.query` (`isGroupsTree`) i
 
 **Input.** One leaf row per (warehouse, product): `warehouse_id, warehouse_name, category_id, category_name, product_id, product_value, product_name, uom, qty, unit_cost, value`, with `qty_ref, unit_cost_ref, value_ref` when comparing, and optionally `in_report` (a zero-stock leaf the request leaves out: counted only by the KPIs) and `currency`.
 
-**`no_history` (ETP-6711).** Optional boolean column (`true` / `'t'` / `'true'` / `1`): a stockable product that never had a stock movement, in any warehouse. Its leaf has an empty `warehouse_id`, qty 0 (`qty_ref` 0 when comparing) and null `unit_cost` / `value` / `value_ref` / `unit_cost_ref` (the builder keeps them null, it does not turn them into 0). `in_report` still decides whether it is in the table: with `in_report` false it stays out of the tree and the totals and only feeds the KPIs, like any other out-of-report leaf. Where it goes:
+**`no_history` (ETP-6711).** Optional boolean column (`true` / `'t'` / `'true'` / `1`): a stockable product that never had a stock movement, in any warehouse. Its leaf has an empty `warehouse_id` and qty 0 (`qty_ref` 0 when comparing). Its `unit_cost` / `value` / `value_ref` / `unit_cost_ref` are read like any other leaf's: the contract SQL answers the product's cost and value 0 when it has one, null when it has none (and the same at the compared date). `in_report` still decides whether it is in the table: with `in_report` false it stays out of the tree and the totals and only feeds the KPIs, like any other out-of-report leaf. Where it goes:
 
 - **Warehouse level** (first or second): all no-history leaves under the same parent share ONE synthetic group, `node_id` `warehouse:__no_history__` (`NO_HISTORY_GROUP_ID`), `noHistory: true`, `name` from the contract label `groupsNoHistory` and `note` from `groupsNoHistoryNote` (the locale's text, else the built-in English / Spanish default). It is always the last group at its level, whatever `sortBy` / `sortDir`.
 - **Category / product / no grouping:** the leaves stay where they are and the item carries `noHistory: true`; its warehouse is empty (the Warehouse column shows "—" on screen / PDF and stays empty in Excel / CSV).
-- **Value rule (ETP-6711).** A leaf's `value` / `value_ref` is null unless it has BOTH a cost and a quantity: qty 0 with no cost => null ("—"), qty 0 with a cost => 0, qty N with no cost => null. The builder no longer turns a null value of a zero quantity into 0 (the old `worth`); the contract SQL already answers `value` = qty x cost, so null cost gives null. Groups and totals keep "null only when no leaf has a value"; a variation against a null value is null.
+- **Value rule (ETP-6711).** A leaf's `value` / `value_ref` is null unless it has BOTH a cost and a quantity (a never-moved product has the quantity 0): qty 0 with no cost => null ("—"), qty 0 with a cost => 0, qty N with no cost => null. The builder no longer turns a null value of a zero quantity into 0 (the old `worth`); the contract SQL already answers `value` = qty x cost, so null cost gives null. Groups and totals keep "null only when no leaf has a value"; a variation against a null value is null.
 - **One item per warehouse x product, whatever the grouping (ETP-6711).** Grouped by category alone the products of several warehouses are no longer merged (`mergeProducts` is gone) and items no longer append the warehouse to their name (`showWarehouse` is gone): the warehouse is a column of its own, `warehouse_name` on every item. `meta.groupsShowWarehouse` of a render is false only when `warehouse` is a group level (`groupBy` or `thenBy`), where the warehouse is a group row. Under a product group the items are still named by their warehouse.
 - Every item carries `noHistory` (boolean). A no-history leaf is ignored by `commonUom`, so a never-moved product in another unit does not turn a group or total unit into "—".
 - `/query` takes the labels' locale from the request `locale` (`buildGroupsQueryAnswer(rows, params, contract, locale)`); `/render` from its own locale. `groupsOptions(contract, params, locale)` resolves them.

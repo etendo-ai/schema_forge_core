@@ -29,7 +29,7 @@ const SERVER_SRC = readFileSync(fileURLToPath(new URL('../server.js', import.met
 
 describe('server.js — imports report-auth.js instead of decoding the JWT locally', () => {
   it('imports resolveReportSession and reportAuthErrorBody from the shared module', () => {
-    assert.match(SERVER_SRC, /import \{ resolveReportSession, reportAuthErrorBody(, assertReportOrgAccess)?(, assertReportAccess)? \} from '\.\.\/\.\.\/cli\/src\/report-auth\.js'/);
+    assert.match(SERVER_SRC, /import \{ resolveReportSession, reportAuthErrorBody(, assertReportOrgAccess)?(, assertReportAccess)?(, createAuthCache)? \} from '\.\.\/\.\.\/cli\/src\/report-auth\.js'/);
   });
 
   it('no longer defines or calls getClientIdFromToken — the unverified JWT decode is gone', () => {
@@ -51,8 +51,8 @@ describe('server.js — renderReport (POST /api/reports/:id/render) resolves the
     const renderEnd = SERVER_SRC.indexOf('\nasync function handleRequest', renderStart);
     const renderFn = SERVER_SRC.slice(renderStart, renderEnd);
 
-    const sessionCallIdx = renderFn.search(/await resolveReportSession\(req\.headers, \{ method: req\.method, etendoBase: ETENDO_URL \}\)/);
-    const fetchDataIdx = renderFn.indexOf('await fetchReportData(reportId, { limit, session, params, locale, format })');
+    const sessionCallIdx = renderFn.search(/await resolveReportSession\(req\.headers, \{ method: req\.method, etendoBase: ETENDO_URL, authCache \}\)/);
+    const fetchDataIdx = renderFn.indexOf('() => fetchReportData(reportId, { limit, session, params, locale, format })');
     assert.ok(sessionCallIdx >= 0, 'renderReport must call resolveReportSession');
     assert.ok(fetchDataIdx >= 0, 'renderReport must pass session (not authToken) into fetchReportData');
     assert.ok(sessionCallIdx < fetchDataIdx, 'the session must be resolved BEFORE any report data fetch (no DB/NEO access on an unauthenticated request)');
@@ -87,8 +87,8 @@ describe('server.js — POST /api/reports/:id/query delegates to the shared hand
     const renderStart = SERVER_SRC.indexOf('async function openRenderRequest(');
     const fn = SERVER_SRC.slice(renderStart, SERVER_SRC.indexOf('\nasync function handleRequest', renderStart));
     const sessionIdx = fn.indexOf('await resolveReportSession(');
-    const orgIdx = fn.indexOf('await checkRenderOrgAccess(');
-    const dataIdx = fn.indexOf('await fetchReportData(');
+    const orgIdx = fn.indexOf('await timed(timings, \'org\', () => checkRenderOrgAccess(');
+    const dataIdx = fn.indexOf('await timed(timings, \'sql\', () => fetchReportData(');
     assert.ok(sessionIdx >= 0 && orgIdx > sessionIdx && dataIdx > orgIdx, 'order: session → org check → data');
   });
 
@@ -192,8 +192,8 @@ describe('server.js — renderReport answers only after the session, and never w
   it('opens the request (session, access, body) before the org check and the data', () => {
     const open = renderFn.indexOf('await openRenderRequest(');
     assert.ok(open >= 0);
-    assert.ok(open < renderFn.indexOf('await checkRenderOrgAccess('));
-    assert.ok(open < renderFn.indexOf('await fetchReportData('));
+    assert.ok(open < renderFn.indexOf('await timed(timings, \'org\', () => checkRenderOrgAccess('));
+    assert.ok(open < renderFn.indexOf('await timed(timings, \'sql\', () => fetchReportData('));
     const hStart = SERVER_SRC.indexOf('async function openRenderRequest(');
     const helper = SERVER_SRC.slice(hStart, SERVER_SRC.indexOf('\nasync function renderReport(', hStart));
     assert.ok(helper.indexOf('await assertReportAccess(') < helper.indexOf('await readRenderRequest('));
