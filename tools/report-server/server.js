@@ -491,6 +491,25 @@ async function finalizeRenderedBody(format, body, contract, templateFile) {
   return xlsxOptions ? applyXlsxSheetOptions(body, xlsxOptions) : withCsvBom(format, body);
 }
 
+/**
+ * ETP-6783: the request side of /render, after the session check. Only a deployed report renders (404), and the
+ * body is read after it, so an anonymous caller learns nothing about ids and a malformed body never beats a 401.
+ * Answers the error itself and returns null, or returns the parsed body.
+ */
+async function readRenderRequest(reportId, req, res) {
+  if (!reportContractPath(ARTIFACTS_DIR, reportId)) {
+    json(res, 404, { error: 'REPORT_NOT_FOUND', code: 'REPORT_NOT_FOUND' });
+    return null;
+  }
+  let body = null;
+  try {
+    body = JSON.parse((await readBody(req)) || '{}');
+  } catch { /* answered below */ }
+  if (body && typeof body === 'object') return body;
+  json(res, 400, { error: 'Invalid JSON body', code: 'INVALID_BODY' });
+  return null;
+}
+
 async function renderReport(renderMatch, req, res) {
   const reportId = renderMatch[1];
 
@@ -509,20 +528,8 @@ async function renderReport(renderMatch, req, res) {
     return;
   }
 
-  // ETP-6783: only a deployed report renders. After the session check, so an anonymous caller learns nothing
-  // about which ids exist; the body is read after it too, so a malformed one never answers before a 401.
-  if (!reportContractPath(ARTIFACTS_DIR, reportId)) {
-    json(res, 404, { error: 'REPORT_NOT_FOUND', code: 'REPORT_NOT_FOUND' });
-    return;
-  }
-
-  let parsed;
-  try {
-    parsed = JSON.parse((await readBody(req)) || '{}');
-  } catch {
-    json(res, 400, { error: 'Invalid JSON body', code: 'INVALID_BODY' });
-    return;
-  }
+  const parsed = await readRenderRequest(reportId, req, res);
+  if (!parsed) return;
   // `dynamicLabels` (ETP-6618): an interactive view's export names its filters as the panel does (report-filters.js).
   const { format = 'html', limit, params = {}, locale = 'en_US', dynamicLabels = false } = parsed;
 

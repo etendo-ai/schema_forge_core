@@ -186,14 +186,21 @@ describe('server.js — renderReport answers only after the session, and never w
   const start = SERVER_SRC.indexOf('async function renderReport(');
   const renderFn = SERVER_SRC.slice(start, SERVER_SRC.indexOf('\nasync function handleRequest', start));
 
-  it('reads the body, checks the report id, the org and the data only after the access check', () => {
+  it('reads the request, checks the org and the data only after the access check', () => {
     const access = renderFn.indexOf('await assertReportAccess(');
     assert.ok(access >= 0);
-    for (const marker of ['await readBody(req)', 'JSON.parse(', 'reportContractPath(ARTIFACTS_DIR, reportId)', 'await checkRenderOrgAccess(', 'await fetchReportData(']) {
-      const at = renderFn.indexOf(marker);
-      assert.ok(at > access, `${marker} must come after assertReportAccess`);
+    for (const marker of ['await readRenderRequest(', 'await checkRenderOrgAccess(', 'await fetchReportData(']) {
+      assert.ok(renderFn.indexOf(marker) > access, `${marker} must come after assertReportAccess`);
     }
-    assert.ok(renderFn.indexOf('reportContractPath(') < renderFn.indexOf('await checkRenderOrgAccess('));
+    assert.ok(renderFn.indexOf('await readRenderRequest(') < renderFn.indexOf('await checkRenderOrgAccess('));
+  });
+
+  it('answers the unknown id (404) before it reads the body', () => {
+    const hStart = SERVER_SRC.indexOf('async function readRenderRequest(');
+    const helper = SERVER_SRC.slice(hStart, SERVER_SRC.indexOf('\nasync function renderReport(', hStart));
+    assert.ok(helper.indexOf('reportContractPath(ARTIFACTS_DIR, reportId)') < helper.indexOf('await readBody(req)'));
+    assert.match(helper, /REPORT_NOT_FOUND/);
+    assert.match(helper, /INVALID_BODY/);
   });
 
   it('never answers a 500 with e.message', () => {
