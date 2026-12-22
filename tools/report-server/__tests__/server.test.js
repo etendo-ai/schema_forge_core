@@ -536,7 +536,8 @@ describe('report i18n', () => {
     });
 
     it('reads the locale the frontend already sends on render', () => {
-      assert.match(SERVER_SRC, /locale = 'en_US'(, [^}]*)? \} = JSON\.parse\(body/);
+      assert.match(SERVER_SRC, /request = await prepareReportRender\(req, reportId/);
+      assert.match(SERVER_SRC, /locale = 'en_US'(, [^}]*)? \} = request/);
     });
 
     it('has no hardcoded en_US lookups left', () => {
