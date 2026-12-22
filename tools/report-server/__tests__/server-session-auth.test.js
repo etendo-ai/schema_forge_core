@@ -45,7 +45,8 @@ describe('server.js — imports report-auth.js instead of decoding the JWT local
 
 describe('server.js — renderReport (POST /api/reports/:id/render) resolves the session BEFORE fetching data', () => {
   it('calls resolveReportSession with req.headers and req.method before fetchReportData', () => {
-    const renderStart = SERVER_SRC.indexOf('async function renderReport(');
+    // ETP-6783: the session step lives in openRenderRequest, which precedes renderReport.
+    const renderStart = SERVER_SRC.indexOf('async function openRenderRequest(');
     assert.ok(renderStart >= 0);
     const renderEnd = SERVER_SRC.indexOf('\nasync function handleRequest', renderStart);
     const renderFn = SERVER_SRC.slice(renderStart, renderEnd);
@@ -58,7 +59,8 @@ describe('server.js — renderReport (POST /api/reports/:id/render) resolves the
   });
 
   it('maps a ReportAuthError to its own status via reportAuthErrorBody, not a generic 500', () => {
-    const renderStart = SERVER_SRC.indexOf('async function renderReport(');
+    // ETP-6783: the session step lives in openRenderRequest, which precedes renderReport.
+    const renderStart = SERVER_SRC.indexOf('async function openRenderRequest(');
     const renderEnd = SERVER_SRC.indexOf('\nasync function handleRequest', renderStart);
     const renderFn = SERVER_SRC.slice(renderStart, renderEnd);
     assert.match(renderFn, /const \{ status, body: errorBody \} = reportAuthErrorBody\(e\)/);
@@ -81,7 +83,8 @@ describe('server.js — POST /api/reports/:id/query delegates to the shared hand
   });
 
   it('checks org access in /render after the session and before fetchReportData', () => {
-    const renderStart = SERVER_SRC.indexOf('async function renderReport(');
+    // ETP-6783: the session step lives in openRenderRequest, which precedes renderReport.
+    const renderStart = SERVER_SRC.indexOf('async function openRenderRequest(');
     const fn = SERVER_SRC.slice(renderStart, SERVER_SRC.indexOf('\nasync function handleRequest', renderStart));
     const sessionIdx = fn.indexOf('await resolveReportSession(');
     const orgIdx = fn.indexOf('await timed(timings, \'org\', () => checkRenderOrgAccess(');
@@ -179,5 +182,32 @@ describe('server.js — document report tenant client scoping (ETP-6089)', () =>
     assert.match(docBranch, /const headerSql = applyPlaceholders\(contract\.sql\.header, \{\s*clientId,\s*params,\s*contract,\s*locale\s*\}\);/);
     assert.match(docBranch, /applyPlaceholders\(contract\.sql\.lines, \{\s*clientId,\s*params,\s*contract,\s*locale\s*\}\)/);
     assert.match(docBranch, /applyPlaceholders\(contract\.sql\.taxes, \{\s*clientId,\s*params,\s*contract,\s*locale\s*\}\)/);
+  });
+});
+
+describe('server.js — renderReport answers only after the session, and never with server text (ETP-6783)', () => {
+  const start = SERVER_SRC.indexOf('async function renderReport(');
+  const renderFn = SERVER_SRC.slice(start, SERVER_SRC.indexOf('\nasync function handleRequest', start));
+
+  it('opens the request (session, access, body) before the org check and the data', () => {
+    const open = renderFn.indexOf('await openRenderRequest(');
+    assert.ok(open >= 0);
+    assert.ok(open < renderFn.indexOf('await timed(timings, \'org\', () => checkRenderOrgAccess('));
+    assert.ok(open < renderFn.indexOf('await timed(timings, \'sql\', () => fetchReportData('));
+    const hStart = SERVER_SRC.indexOf('async function openRenderRequest(');
+    const helper = SERVER_SRC.slice(hStart, SERVER_SRC.indexOf('\nasync function renderReport(', hStart));
+    assert.ok(helper.indexOf('await assertReportAccess(') < helper.indexOf('await readRenderRequest('));
+  });
+
+  it('answers the unknown id (404) before it reads the body', () => {
+    const hStart = SERVER_SRC.indexOf('async function readRenderRequest(');
+    const helper = SERVER_SRC.slice(hStart, SERVER_SRC.indexOf('\nasync function renderReport(', hStart));
+    assert.ok(helper.indexOf('reportContractPath(ARTIFACTS_DIR, reportId)') < helper.indexOf('await readBody(req)'));
+    assert.match(helper, /REPORT_NOT_FOUND/);
+    assert.match(helper, /INVALID_BODY/);
+  });
+
+  it('never answers a 500 with e.message', () => {
+    assert.doesNotMatch(SERVER_SRC, /json\(res, 500, \{ error: e\.message \}\)/);
   });
 });
