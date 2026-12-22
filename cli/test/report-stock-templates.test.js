@@ -113,8 +113,8 @@ describe('Stock templates render with the helpers the deployed report server reg
       const xlsx = xlsxOf(data);
       assert.equal((xlsx.match(/<tr>/g) || []).length, 1 + 3); // one header row (the autofilter's range) and the products
       assert.equal((xlsx.match(/<th /g) || []).length, columns);
-      assert.equal((xlsx.match(/<th style="width: \d+px">/g) || []).length, columns); // every column has its width
-      assert.match(xlsx, /<th style="width: 180px">Almacén<\/th>/);
+      assert.equal((xlsx.match(/<th style="width: (\d+)px; min-width: \1px">/g) || []).length, columns); // every column has its width
+      assert.match(xlsx, /<th style="width: 180px; min-width: 180px">Almacén<\/th>/);
       assert.doesNotMatch(xlsx, /NaN|undefined|Profundidad/);
     });
   }
@@ -129,7 +129,7 @@ describe('Stock templates render with the helpers the deployed report server reg
       `${labels.groupsValue} (01/12/2026)`, `${labels.groupsValueRef} (31/10/2026)`, labels.groupsValueVar, 'Var. % valor',
     ]);
     assert.equal(labels.groupsAvgCostRef, 'Coste comparado');
-    assert.ok(xlsxOf(data).includes('<th style="width: 140px">Coste comparado (31/10/2026)</th>'));
+    assert.ok(xlsxOf(data).includes('<th style="width: 140px; min-width: 140px">Coste comparado (31/10/2026)</th>'));
   });
 
   it('grouped by category the first column is the category and the warehouse is its own column right after it (CSV and Excel)', () => {
@@ -139,23 +139,34 @@ describe('Stock templates render with the helpers the deployed report server reg
     for (const line of csv) assert.equal(line.split(';').length, 5, line);
     assert.deepEqual(csv.filter((l) => l.startsWith('Drinks;')).sort(), ['Drinks;Alpha;SK-Water;Water;20,00', 'Drinks;Beta;SK-Water;Water;20,00']); // one row per warehouse x product
     const xlsx = xlsxOf(data);
-    assert.match(xlsx, /<th style="width: 180px">Categoría<\/th>\s*<th style="width: 180px">Almacén<\/th>/);
+    assert.match(xlsx, /<th style="width: 180px; min-width: 180px">Categoría<\/th>\s*<th style="width: 180px; min-width: 180px">Almacén<\/th>/);
     assert.equal((xlsx.match(/<th /g) || []).length, 5);
   });
 
-  // ETP-6711 — a product that never moved: Quantity 0, everything else empty in the machine formats, "—" on screen / PDF.
+  // ETP-6711 — a product that never moved: Quantity 0 and no warehouse. With a cost it shows the cost and value 0; without one
+  // cost and value are empty in the machine formats and "—" on screen / PDF.
   const GHOST = { warehouse_id: '', warehouse_name: '', category_id: 'c-Drinks', category_name: 'Drinks', product_id: 'p-Ghost', product_value: 'SK-Ghost', product_name: 'Ghost', uom: 'Unit', qty: 0, unit_cost: null, value: null, no_history: true };
+  const COSTED_GHOST = { ...GHOST, product_id: 'p-Priced', product_value: 'SK-Priced', product_name: 'Priced', unit_cost: 2.5, value: 0, unit_cost_ref: 2, value_ref: 0 };
+  const numberAndText = (row) => [...row.matchAll(/<td data-cell-type="(\w+)"[^>]*>([^<]*)<\/td>/g)].map((m) => [m[1], m[2]]);
 
-  it('no-history product, with a comparison: CSV and Excel carry quantities 0 and leave warehouse, cost, value and variation empty', () => {
+  it('no-history product with a cost: CSV and Excel carry the cost at each date, value 0, variation 0 and an empty "Var. % valor"', () => {
+    const { data } = metaFor({ measure: 'both', thenBy: 'none' }, [...ROWS, COSTED_GHOST]);
+    assert.equal(csvLine(csvOf(data), 'Priced'), ';SK-Priced;Priced;Unit;0,00;0,00;0,00;2,50;2,00;0,00;0,00;0,00;');
+    assert.deepEqual(numberAndText(xlsxRow(xlsxOf(data), 'Priced')),
+      [...['0', '0', '0', '2.5', '2', '0', '0', '0'].map((v) => ['number', v]), ['string', '']]);
+    const plain = metaFor({ measure: 'both', thenBy: 'none', compareDate: '' }, [...ROWS, COSTED_GHOST]).data;
+    assert.equal(csvLine(csvOf(plain), 'Priced'), ';SK-Priced;Priced;0,00;Unit;2,50;0,00');
+  });
+
+  it('no-history product without a cost, with a comparison: CSV and Excel carry quantities 0 and leave warehouse, cost, value and variation empty', () => {
     const { data } = metaFor({ measure: 'both', thenBy: 'none' }, [...ROWS, GHOST]);
     // warehouse | code | product | unit | qty, qty ref, qty var | cost, cost ref | value, value ref, value var, var %
     assert.equal(csvLine(csvOf(data), 'Ghost'), ';SK-Ghost;Ghost;Unit;0,00;0,00;0,00;;;;;;');
-    const cells = [...xlsxRow(xlsxOf(data), 'Ghost').matchAll(/<td data-cell-type="(\w+)"[^>]*>([^<]*)<\/td>/g)].map((m) => [m[1], m[2]]);
-    assert.deepEqual(cells, [['number', '0'], ['number', '0'], ['number', '0'], ...Array(6).fill(['string', ''])]);
+    assert.deepEqual(numberAndText(xlsxRow(xlsxOf(data), 'Ghost')), [['number', '0'], ['number', '0'], ['number', '0'], ...Array(6).fill(['string', ''])]);
     assert.match(xlsxRow(xlsxOf(data), 'Ghost'), /<td><\/td>\s*<td>SK-Ghost<\/td>/); // empty warehouse
   });
 
-  it('no-history product, without a comparison: quantity 0, empty cost and value', () => {
+  it('no-history product without a cost, without a comparison: quantity 0, empty cost and value', () => {
     const { data } = metaFor({ measure: 'both', thenBy: 'none', compareDate: '' }, [...ROWS, GHOST]);
     assert.equal(csvLine(csvOf(data), 'Ghost'), ';SK-Ghost;Ghost;0,00;Unit;;');
   });
@@ -210,7 +221,7 @@ describe('Stock templates render with the helpers the deployed report server reg
         assert.match(csvLine(csv, 'Bread'), /;Unit(;|$)/, tag);
         assert.match(csvLine(csv, 'Cheese'), /2,50/, tag);
         assert.match(csvLine(csv, 'Cheese'), /;Kg(;|$)/, tag);
-        assert.match(xlsx, /<th style="width: 70px">Unidad<\/th>/, tag);
+        assert.match(xlsx, /<th style="width: 70px; min-width: 70px">Unidad<\/th>/, tag);
         assert.ok(xlsxRow(xlsx, 'Cheese').includes('<td>Kg</td>'), tag);
       }
     }
