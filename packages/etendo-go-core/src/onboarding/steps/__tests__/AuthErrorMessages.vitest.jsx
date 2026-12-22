@@ -26,6 +26,7 @@ const CATALOG = {
   onboardingWeakPassword: 'La contraseña es demasiado débil.',
   onboardingInvalidCredentials: 'El correo o la contraseña no son correctos.',
   onboardingConnectionError: 'No pudimos conectar con el servidor.',
+  onboardingLoginRateLimited: 'Demasiados intentos fallidos.',
   onboardingFieldTooLong: 'Este campo no debe superar {max} caracteres.',
   onboardingCredentialResetFailed: 'El enlace no es válido o ya se usó.',
   onboardingCreateClientFailed: 'No pudimos crear tu entorno.',
@@ -159,6 +160,23 @@ describe('the login screen resolves the failure by code (ETP-4664)', () => {
       CATALOG.onboardingInvalidCredentials,
       'Invalid credentials. Please check your email and password.',
     );
+  });
+
+  it('tells a temporarily locked user to retry later, not that the connection failed (ETP-6902)', async () => {
+    const { container } = renderLoginStep();
+
+    await driveLoginFailure(container, backendError({
+      code: 'LOGIN_RATE_LIMITED',
+      userMessage: 'Too many failed sign-in attempts. Try again later.',
+    }));
+
+    await waitFor(() => expect(screen.getByText(CATALOG.onboardingLoginRateLimited)).toBeTruthy());
+    expectLocalizedInsteadOfRaw(
+      container,
+      CATALOG.onboardingLoginRateLimited,
+      'Too many failed sign-in attempts. Try again later.',
+    );
+    expect(container.textContent).not.toContain(CATALOG.onboardingConnectionError);
   });
 
   it('falls back to the generic connection sentence for a code the table does not know', async () => {
