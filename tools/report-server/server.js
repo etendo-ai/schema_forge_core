@@ -36,6 +36,7 @@ import { handleReportQuery, runReportSql, isChartTreeRender, isGroupsTreeRender,
 import { buildRenderGroupsTree, groupsTemplateFile } from '../../cli/src/report-groups.js';
 import { xlsxSheetOptionsFor, applyXlsxSheetOptions } from '../../cli/src/xlsx-sheet-options.js';
 import { getSharedPool, withReportClient, closeSharedPool, abortOnClose, getRenderStatementTimeoutMs, ReportTimeoutError } from '../../cli/src/report-db.js';
+import { sendJson as json } from '../../cli/src/report-http.js';
 import { reportUpstreamError, reportUpstreamErrorBody } from '../../cli/src/report-upstream.js';
 import { buildPeriodMeta, normalizeCompareMode, maxPeriodBucketsFor } from '../../cli/src/report-periods.js';
 
@@ -132,11 +133,6 @@ function readBody(req) {
     req.on('end', () => resolve(body));
     req.on('error', reject);
   });
-}
-
-function json(res, status, data) {
-  res.writeHead(status, { 'Content-Type': 'application/json' });
-  res.end(JSON.stringify(data));
 }
 
 // ---------------------------------------------------------------------------
@@ -442,7 +438,7 @@ async function queryReport(queryMatch, req, res) {
   try {
     body = JSON.parse((await readBody(req)) || '{}');
   } catch {
-    json(res, 400, { error: 'Invalid JSON body', code: 'INVALID_BODY' });
+    await json(res, 400, { error: 'Invalid JSON body', code: 'INVALID_BODY' });
     return;
   }
   // ETP-6146: cancel the running SQL when the browser aborts (a newer filter change).
@@ -452,7 +448,7 @@ async function queryReport(queryMatch, req, res) {
       { reportId: queryMatch[1], headers: req.headers, method: req.method, body },
       { artifactsDir: ARTIFACTS_DIR, etendoBase: ETENDO_URL, pool: await getPool(), signal },
     );
-    if (!signal.aborted) json(res, result.status, result.body);
+    if (!signal.aborted) await json(res, result.status, result.body);
   } finally {
     dispose();
   }
@@ -463,15 +459,15 @@ async function queryReport(queryMatch, req, res) {
 // ---------------------------------------------------------------------------
 
 /** ETP-6239: a bad `periods` value is the caller's (400 + code), not a server failure. */
-function respondRenderError(res, e) {
-  if (e?.name === 'ReportPeriodsError') json(res, e.status, { error: e.message, code: e.code });
-  else if (e instanceof ReportTimeoutError) json(res, 504, { error: 'REPORT_TIMEOUT', code: 'REPORT_TIMEOUT' });
+async function respondRenderError(res, e) {
+  if (e?.name === 'ReportPeriodsError') await json(res, e.status, { error: e.message, code: e.code });
+  else if (e instanceof ReportTimeoutError) await json(res, 504, { error: 'REPORT_TIMEOUT', code: 'REPORT_TIMEOUT' });
   else if (e?.name === 'ReportUpstreamError') {
     // ETP-6661: NEO's 4xx refusal keeps its status and body; 401/5xx become 502.
     // follow-up: Dev report plugin parity for NEO client errors
     const { status, body } = reportUpstreamErrorBody(e);
-    json(res, status, body);
-  } else json(res, 500, { error: e.message });
+    await json(res, status, body);
+  } else await json(res, 500, { error: e.message });
 }
 
 /**
@@ -510,13 +506,13 @@ async function renderReport(renderMatch, req, res) {
     await assertReportAccess(session, reportAccessId(ARTIFACTS_DIR, reportId), { etendoBase: ETENDO_URL });
   } catch (e) {
     const { status, body: errorBody } = reportAuthErrorBody(e);
-    json(res, status, errorBody);
+    await json(res, status, errorBody);
     return;
   }
 
   const denied = await checkRenderOrgAccess(reportId, session, params);
   if (denied) {
-    json(res, denied.status, denied.body);
+    await json(res, denied.status, denied.body);
     return;
   }
 
@@ -649,7 +645,7 @@ async function renderReport(renderMatch, req, res) {
 
   } catch (e) {
     console.error('[render]', e.message);
-    respondRenderError(res, e);
+    await respondRenderError(res, e);
   }
 }
 
@@ -674,7 +670,7 @@ async function handleRequest(req, res) {
 
   // GET /api/reports
   if (isGetReportsRequest(method, path)) {
-    getReportsList(res);
+    await getReportsList(res);
     return;
   }
 
@@ -712,7 +708,7 @@ const server = http.createServer(async (req, res) => {
     await handleRequest(req, res);
   } catch (e) {
     console.error('[server]', e.message);
-    if (!res.headersSent) json(res, 500, { error: e.message });
+    if (!res.headersSent) await json(res, 500, { error: e.message });
   }
 });
 
@@ -780,7 +776,7 @@ async function fetchReportSelectors(selectorMatch, url, req, res) {
     session = await resolveReportSession(req.headers, { method: req.method, etendoBase: ETENDO_URL });
   } catch (e) {
     const { status, body } = reportAuthErrorBody(e);
-    json(res, status, body);
+    await json(res, status, body);
     return;
   }
 
@@ -864,10 +860,10 @@ async function fetchReportSelectors(selectorMatch, url, req, res) {
     const countResult = await pool.query(`SELECT COUNT(*)::int AS total ${fullFromWhere}`, values);
     const totalCount = countResult.rows[0]?.total ?? 0;
     const { rows } = await pool.query(`${queryCfg.select} ${fullFromWhere} ${queryCfg.orderBy} LIMIT $${values.length + 1} OFFSET $${values.length + 2}`, [...values, limit, offset]);
-    json(res, 200, { items: rows, totalCount, hasMore: offset + rows.length < totalCount });
+    await json(res, 200, { items: rows, totalCount, hasMore: offset + rows.length < totalCount });
   } catch (e) {
     console.error('[selector]', e.message);
-    json(res, 500, { error: e.message });
+    await json(res, 500, { error: e.message });
   }
 }
 
@@ -921,8 +917,8 @@ function isGetReportsRequest(method, path) {
   return method === 'GET' && path === '/api/reports';
 }
 
-function getReportsList(res) {
-  try { json(res, 200, listReports()); }
-  catch (e) { json(res, 500, { error: e.message }); }
+async function getReportsList(res) {
+  try { await json(res, 200, listReports()); }
+  catch (e) { await json(res, 500, { error: e.message }); }
 }
 

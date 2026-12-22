@@ -627,7 +627,7 @@ describe('server.js — period columns wiring (ETP-6239)', () => {
   });
 
   it('answers a ReportPeriodsError as its own status and code, not 500', () => {
-    assert.match(SERVER_SRC, /e\?\.name === 'ReportPeriodsError'\) json\(res, e\.status, \{ error: e\.message, code: e\.code \}\)/);
+    assert.match(SERVER_SRC, /e\?\.name === 'ReportPeriodsError'\) await json\(res, e\.status, \{ error: e\.message, code: e\.code \}\)/);
   });
 });
 
