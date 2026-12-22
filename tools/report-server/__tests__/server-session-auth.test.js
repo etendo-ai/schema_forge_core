@@ -29,7 +29,7 @@ const SERVER_SRC = readFileSync(fileURLToPath(new URL('../server.js', import.met
 
 describe('server.js — imports report-auth.js instead of decoding the JWT locally', () => {
   it('imports resolveReportSession and reportAuthErrorBody from the shared module', () => {
-    assert.match(SERVER_SRC, /import \{ resolveReportSession, reportAuthErrorBody(, assertReportOrgAccess)?(, assertReportAccess)? \} from '\.\.\/\.\.\/cli\/src\/report-auth\.js'/);
+    assert.match(SERVER_SRC, /import \{ resolveReportSession, reportAuthErrorBody(, assertReportOrgAccess)?(, assertReportAccess)?(, createAuthCache)? \} from '\.\.\/\.\.\/cli\/src\/report-auth\.js'/);
   });
 
   it('no longer defines or calls getClientIdFromToken — the unverified JWT decode is gone', () => {
@@ -50,7 +50,7 @@ describe('server.js — renderReport (POST /api/reports/:id/render) resolves the
     const renderEnd = SERVER_SRC.indexOf('\nasync function handleRequest', renderStart);
     const renderFn = SERVER_SRC.slice(renderStart, renderEnd);
 
-    const sessionCallIdx = renderFn.search(/await resolveReportSession\(req\.headers, \{ method: req\.method, etendoBase: ETENDO_URL \}\)/);
+    const sessionCallIdx = renderFn.search(/await resolveReportSession\(req\.headers, \{ method: req\.method, etendoBase: ETENDO_URL, authCache \}\)/);
     const fetchDataIdx = renderFn.indexOf('() => fetchReportData(reportId, { limit, session, params, locale, format })');
     assert.ok(sessionCallIdx >= 0, 'renderReport must call resolveReportSession');
     assert.ok(fetchDataIdx >= 0, 'renderReport must pass session (not authToken) into fetchReportData');

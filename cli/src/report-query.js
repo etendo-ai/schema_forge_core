@@ -331,15 +331,16 @@ function prepareQueryRequest(artifactsDir, reportId, body) {
  *   connection is checked out per request, its SQL is cancelled on `signal`
  * @param {AbortSignal} [deps.signal] aborts when the client disconnects
  * @param {Function} [deps.fetchImpl] session lookup fetch (tests)
+ * @param {object} [deps.authCache] `createAuthCache()`: remembers the session and access answers
  * @param {Record<string, number>} [deps.timings] filled with the ms spent in
  *   `auth`, `wait` (tenant queue + connection), `org`, `sql` and `serialize`
  * @returns {Promise<{status: number, body: object}>}
  */
-export async function handleReportQuery({ reportId, headers, method, body = {} }, { artifactsDir, etendoBase, createPool, pool: sharedPool, signal, fetchImpl, timings }) {
+export async function handleReportQuery({ reportId, headers, method, body = {} }, { artifactsDir, etendoBase, createPool, pool: sharedPool, signal, fetchImpl, timings, authCache }) {
   let session;
   const authStart = performance.now();
   try {
-    const deps = { etendoBase, ...(fetchImpl ? { fetchImpl } : {}) };
+    const deps = { etendoBase, authCache, ...(fetchImpl ? { fetchImpl } : {}) };
     // The access check needs only the cookie and Origin, so it runs alongside
     // the session lookup; a session failure still wins over an access one.
     // Without a session cookie resolveReportSession throws NO_SESSION first,

@@ -31,7 +31,7 @@ import { resolveGrouping, buildNestedGroups, buildRenderAccountTree, buildRender
 import { applyPlaceholders } from '../../cli/src/report-sql.js';
 import { filterAndTransformParams } from '../../cli/src/report-filters.js';
 import { hydrateDocumentBranding, resolveCompanyLogoDataUrl } from '../../cli/src/report-branding.js';
-import { resolveReportSession, reportAuthErrorBody, assertReportOrgAccess, assertReportAccess } from '../../cli/src/report-auth.js';
+import { resolveReportSession, reportAuthErrorBody, assertReportOrgAccess, assertReportAccess, createAuthCache } from '../../cli/src/report-auth.js';
 import { handleReportQuery, runReportSql, isChartTreeRender, isGroupsTreeRender, reportAccessId, invalidDateParam } from '../../cli/src/report-query.js';
 import { buildRenderGroupsTree, groupsTemplateFile } from '../../cli/src/report-groups.js';
 import { xlsxSheetOptionsFor, applyXlsxSheetOptions } from '../../cli/src/xlsx-sheet-options.js';
@@ -56,6 +56,9 @@ function withCsvBom(format, body) {
 }
 const JSREPORT_URL = process.env.JSREPORT_URL || 'http://localhost:5488';
 const ETENDO_URL = process.env.ETENDO_URL || 'http://localhost:8080/etendo';
+
+/** ETP-6601: `/query` and `/render` share it; the selectors still ask Etendo every time. */
+const authCache = createAuthCache();
 
 const ARTIFACTS_DIR = resolve(__dirname, '../../artifacts');
 const ROOT = resolve(ARTIFACTS_DIR, '..');
@@ -447,7 +450,7 @@ async function queryReport(queryMatch, req, res) {
   try {
     const result = await handleReportQuery(
       { reportId: queryMatch[1], headers: req.headers, method: req.method, body },
-      { artifactsDir: ARTIFACTS_DIR, etendoBase: ETENDO_URL, pool: await getPool(), signal, timings },
+      { artifactsDir: ARTIFACTS_DIR, etendoBase: ETENDO_URL, pool: await getPool(), signal, timings, authCache },
     );
     if (!signal.aborted) await json(res, result.status, result.body, timings);
   } finally {
@@ -504,9 +507,9 @@ async function renderReport(renderMatch, req, res) {
   const authStart = performance.now();
   let session;
   try {
-    session = await resolveReportSession(req.headers, { method: req.method, etendoBase: ETENDO_URL });
+    session = await resolveReportSession(req.headers, { method: req.method, etendoBase: ETENDO_URL, authCache });
     // ETP-6080: the role must be allowed to open this report, as on /query.
-    await assertReportAccess(session, reportAccessId(ARTIFACTS_DIR, reportId), { etendoBase: ETENDO_URL });
+    await assertReportAccess(session, reportAccessId(ARTIFACTS_DIR, reportId), { etendoBase: ETENDO_URL, authCache });
   } catch (e) {
     const { status, body: errorBody } = reportAuthErrorBody(e);
     await json(res, status, errorBody);

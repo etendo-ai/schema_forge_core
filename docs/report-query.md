@@ -67,6 +67,17 @@ The dev plugin's render does not map NEO errors this way yet (it still answers 5
 - Fail closed: a network error, a non-2xx answer or an unreadable body throws `502 REPORT_ACCESS_UNAVAILABLE`. It is never reported as 401 or 403.
 - Deploy skew: a backend that does not send `governed` yet (older `com.etendoerp.go`) is not enforced. Drop that branch once every environment runs the module version that sends it.
 
+### Answers remembered for 30 s (ETP-6601)
+
+The production server keeps the `/sws/go/session` and `myreportaccess` answers in memory for 30 s (`createAuthCache`, one per process), so a run of filter changes does not ask Tomcat each time. `/query` and `/render` use it; the selectors and the dev engine do not.
+
+- The key is a SHA-256 of the session cookie (plus `Origin`/`Referer` for the access answer). Changing role or environment rotates the cookie, so it applies at once.
+- It keeps the answer, not the verdict: the CSRF token, the report and the organization are checked on every request, the organization against the database.
+- Only a complete answer is kept: a 401, a 5xx, a network error, a session with no client or an access answer with no `governed` list is asked again.
+- The 30 s run from the answer; use does not extend them. At most 500 entries, the oldest leaves first.
+
+**Accepted delay:** for up to 30 s a holder of the cookie and its CSRF token can still read reports after the session is closed or revoked, the user's role changes or loses a report or an organization, or the company is blocked. The rest of the application is not affected.
+
 ## `expandedNodeIds` (`cli/src/report-grouping.js`)
 
 Hidden report parameter, a comma-joined string of expanded tree row ids. Absent or blank means "not sent": the export keeps the `accountLevel` cutoff (the old viewer sends `''` for every parameter it has no value for). `'none'` (`NO_EXPANDED_NODES`) means nothing is open, so only the top rows print. Any other value prints exactly those rows.

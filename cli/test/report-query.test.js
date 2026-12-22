@@ -13,6 +13,7 @@ import { join } from 'node:path';
 
 import { handleReportQuery, buildQueryResponse, runReportSql, isChartTreeRender, isGroupsTree, isGroupsTreeRender, reportAccessId, invalidDateParam, isCalendarDay } from '../src/report-query.js';
 import { buildAccountReportTree, ELEMENT_LEVEL_RANK } from '../src/report-grouping.js';
+import { createAuthCache } from '../src/report-auth.js';
 import { maxPeriodBucketsFor } from '../src/report-periods.js';
 
 const COOKIE = '__Host-go_session=abc';
@@ -134,6 +135,30 @@ describe('handleReportQuery — session and access in parallel (ETP-6146)', () =
     const res = await run(async (url) => (String(url).endsWith('/sws/neo/myreportaccess') ? { ok: false, status: 500, json: async () => ({}) } : okSession));
     assert.equal(res.status, 502);
     assert.equal(res.body.code, 'REPORT_ACCESS_UNAVAILABLE');
+  });
+});
+
+describe('handleReportQuery — authCache (ETP-6601)', () => {
+  it('a second query skips both Tomcat calls, yet checks CSRF and the organization again', async () => {
+    let calls = 0;
+    const answer = sessionFetch();
+    const fetchImpl = (url) => { calls += 1; return answer(url); };
+    const authCache = createAuthCache();
+    const query = (headers = {}) => {
+      const pool = fakePool();
+      return handleReportQuery(
+        { reportId: 'profit-loss', headers: { cookie: COOKIE, 'x-go-csrf': CSRF, ...headers }, method: 'POST', body: { params: { orgId: 'O1' } } },
+        { artifactsDir, etendoBase: 'x', createPool: () => pool, fetchImpl, authCache },
+      ).then((res) => ({ ...res, pool }));
+    };
+    assert.equal((await query()).status, 200);
+    const second = await query();
+    assert.equal(second.status, 200);
+    assert.equal(calls, 2);
+    assert.ok(second.pool.queries[0].includes('FROM ad_org WHERE'), 'the org check still reads the DB');
+    const forged = await query({ 'x-go-csrf': 'wrong' });
+    assert.equal(forged.body.code, 'CSRF_REJECTED');
+    assert.deepEqual(forged.pool.queries, []);
   });
 });
 
