@@ -18633,6 +18633,7 @@
     "onboardingRegisterFailed": "No se pudo crear la cuenta.",
     "onboardingConnectionError": "Error de conexión. Intenta de nuevo.",
     "onboardingInvalidCredentials": "Credenciales inválidas.",
+    "onboardingLoginRateLimited": "Demasiados intentos fallidos de inicio de sesión. Intenta de nuevo más tarde.",
     "onboardingEnvironmentLoginFailed": "No se pudo entrar al entorno.",
     "onboardingGenericError": "Ocurrió un problema durante el onboarding.",
     "onboardingInvalidSession": "Tu sesión ya no es válida.",

@@ -25,6 +25,7 @@ describe('AUTH_ERROR_UI_KEYS (ETP-4664)', () => {
       LOGIN_MISSING_FIELDS: 'onboardingLoginMissingFields',
       INVALID_CREDENTIALS: 'onboardingInvalidCredentials',
       LOGIN_SERVER_ERROR: 'onboardingLoginServerError',
+      LOGIN_RATE_LIMITED: 'onboardingLoginRateLimited',
       INTERNAL_ERROR: 'onboardingConnectionError',
       // ETP-4798 — email ownership confirmation.
       EMAIL_NOT_VERIFIED: 'onboardingEmailNotVerified',
