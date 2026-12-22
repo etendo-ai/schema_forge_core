@@ -32,11 +32,11 @@ import { applyPlaceholders } from '../../cli/src/report-sql.js';
 import { filterAndTransformParams } from '../../cli/src/report-filters.js';
 import { hydrateDocumentBranding, resolveCompanyLogoDataUrl } from '../../cli/src/report-branding.js';
 import { resolveReportSession, reportAuthErrorBody, assertReportOrgAccess, assertReportAccess } from '../../cli/src/report-auth.js';
-import { handleReportQuery, runReportSql, isChartTreeRender, isGroupsTreeRender, reportAccessId, invalidDateParam } from '../../cli/src/report-query.js';
+import { handleReportQuery, runReportSql, isChartTreeRender, isGroupsTreeRender, reportAccessId, reportContractPath, reportRenderErrorBody, invalidDateParam } from '../../cli/src/report-query.js';
 import { buildRenderGroupsTree, groupsTemplateFile } from '../../cli/src/report-groups.js';
 import { xlsxSheetOptionsFor, applyXlsxSheetOptions } from '../../cli/src/xlsx-sheet-options.js';
-import { getSharedPool, withReportClient, closeSharedPool, abortOnClose, getRenderStatementTimeoutMs, ReportTimeoutError } from '../../cli/src/report-db.js';
-import { reportUpstreamError, reportUpstreamErrorBody } from '../../cli/src/report-upstream.js';
+import { getSharedPool, withReportClient, closeSharedPool, abortOnClose, getRenderStatementTimeoutMs } from '../../cli/src/report-db.js';
+import { reportUpstreamError } from '../../cli/src/report-upstream.js';
 import { buildPeriodMeta, normalizeCompareMode, maxPeriodBucketsFor } from '../../cli/src/report-periods.js';
 
 const _require = createRequire(import.meta.url);
@@ -462,16 +462,14 @@ async function queryReport(queryMatch, req, res) {
 // Request handler
 // ---------------------------------------------------------------------------
 
-/** ETP-6239: a bad `periods` value is the caller's (400 + code), not a server failure. */
+/**
+ * ETP-6239: a bad `periods` value is the caller's (400 + code), not a server failure.
+ * ETP-6783: any other failure is a fixed `500 RENDER_FAILED`; the cause stays in the log (reportRenderErrorBody).
+ * follow-up: Dev report plugin parity for NEO client errors
+ */
 function respondRenderError(res, e) {
-  if (e?.name === 'ReportPeriodsError') json(res, e.status, { error: e.message, code: e.code });
-  else if (e instanceof ReportTimeoutError) json(res, 504, { error: 'REPORT_TIMEOUT', code: 'REPORT_TIMEOUT' });
-  else if (e?.name === 'ReportUpstreamError') {
-    // ETP-6661: NEO's 4xx refusal keeps its status and body; 401/5xx become 502.
-    // follow-up: Dev report plugin parity for NEO client errors
-    const { status, body } = reportUpstreamErrorBody(e);
-    json(res, status, body);
-  } else json(res, 500, { error: e.message });
+  const { status, body } = reportRenderErrorBody(e);
+  json(res, status, body);
 }
 
 /**
@@ -495,9 +493,6 @@ async function finalizeRenderedBody(format, body, contract, templateFile) {
 
 async function renderReport(renderMatch, req, res) {
   const reportId = renderMatch[1];
-  const body = await readBody(req);
-  // `dynamicLabels` (ETP-6618): an interactive view's export names its filters as the panel does (report-filters.js).
-  const { format = 'html', limit, params = {}, locale = 'en_US', dynamicLabels = false } = JSON.parse(body || '{}');
 
   // ETP-5460: resolve identity from the session cookie BEFORE any report
   // data fetch — a missing/invalid/CSRF-rejected session must reach the SPA
@@ -513,6 +508,23 @@ async function renderReport(renderMatch, req, res) {
     json(res, status, errorBody);
     return;
   }
+
+  // ETP-6783: only a deployed report renders. After the session check, so an anonymous caller learns nothing
+  // about which ids exist; the body is read after it too, so a malformed one never answers before a 401.
+  if (!reportContractPath(ARTIFACTS_DIR, reportId)) {
+    json(res, 404, { error: 'REPORT_NOT_FOUND', code: 'REPORT_NOT_FOUND' });
+    return;
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse((await readBody(req)) || '{}');
+  } catch {
+    json(res, 400, { error: 'Invalid JSON body', code: 'INVALID_BODY' });
+    return;
+  }
+  // `dynamicLabels` (ETP-6618): an interactive view's export names its filters as the panel does (report-filters.js).
+  const { format = 'html', limit, params = {}, locale = 'en_US', dynamicLabels = false } = parsed;
 
   const denied = await checkRenderOrgAccess(reportId, session, params);
   if (denied) {
@@ -712,7 +724,7 @@ const server = http.createServer(async (req, res) => {
     await handleRequest(req, res);
   } catch (e) {
     console.error('[server]', e.message);
-    if (!res.headersSent) json(res, 500, { error: e.message });
+    if (!res.headersSent) json(res, 500, { error: 'INTERNAL_ERROR', code: 'INTERNAL_ERROR' });
   }
 });
 
@@ -867,7 +879,7 @@ async function fetchReportSelectors(selectorMatch, url, req, res) {
     json(res, 200, { items: rows, totalCount, hasMore: offset + rows.length < totalCount });
   } catch (e) {
     console.error('[selector]', e.message);
-    json(res, 500, { error: e.message });
+    json(res, 500, { error: 'SELECTOR_FAILED', code: 'SELECTOR_FAILED' });
   }
 }
 
@@ -923,6 +935,9 @@ function isGetReportsRequest(method, path) {
 
 function getReportsList(res) {
   try { json(res, 200, listReports()); }
-  catch (e) { json(res, 500, { error: e.message }); }
+  catch (e) {
+    console.error('[reports]', e.message);
+    json(res, 500, { error: 'INTERNAL_ERROR', code: 'INTERNAL_ERROR' });
+  }
 }
 

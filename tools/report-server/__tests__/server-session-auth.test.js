@@ -181,3 +181,22 @@ describe('server.js — document report tenant client scoping (ETP-6089)', () =>
     assert.match(docBranch, /applyPlaceholders\(contract\.sql\.taxes, \{\s*clientId,\s*params,\s*contract,\s*locale\s*\}\)/);
   });
 });
+
+describe('server.js — renderReport answers only after the session, and never with server text (ETP-6783)', () => {
+  const start = SERVER_SRC.indexOf('async function renderReport(');
+  const renderFn = SERVER_SRC.slice(start, SERVER_SRC.indexOf('\nasync function handleRequest', start));
+
+  it('reads the body, checks the report id, the org and the data only after the access check', () => {
+    const access = renderFn.indexOf('await assertReportAccess(');
+    assert.ok(access >= 0);
+    for (const marker of ['await readBody(req)', 'JSON.parse(', 'reportContractPath(ARTIFACTS_DIR, reportId)', 'await checkRenderOrgAccess(', 'await fetchReportData(']) {
+      const at = renderFn.indexOf(marker);
+      assert.ok(at > access, `${marker} must come after assertReportAccess`);
+    }
+    assert.ok(renderFn.indexOf('reportContractPath(') < renderFn.indexOf('await checkRenderOrgAccess('));
+  });
+
+  it('never answers a 500 with e.message', () => {
+    assert.doesNotMatch(SERVER_SRC, /json\(res, 500, \{ error: e\.message \}\)/);
+  });
+});
