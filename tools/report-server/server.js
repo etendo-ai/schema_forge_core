@@ -436,13 +436,20 @@ async function checkRenderOrgAccess(reportId, session, params) {
   }
 }
 
+/** ETP-6783: an answer that is only a fixed code, never server text; the cause goes to the log. */
+function fixedError(code) {
+  return { error: code, code };
+}
+const INTERNAL_ERROR_BODY = fixedError('INTERNAL_ERROR');
+const INVALID_BODY_RESPONSE = { error: 'Invalid JSON body', code: 'INVALID_BODY' };
+
 /** POST /api/reports/:id/query — JSON data for the interactive view (ETP-6080). */
 async function queryReport(queryMatch, req, res) {
   let body;
   try {
     body = JSON.parse((await readBody(req)) || '{}');
   } catch {
-    json(res, 400, { error: 'Invalid JSON body', code: 'INVALID_BODY' });
+    json(res, 400, INVALID_BODY_RESPONSE);
     return;
   }
   // ETP-6146: cancel the running SQL when the browser aborts (a newer filter change).
@@ -498,7 +505,7 @@ async function finalizeRenderedBody(format, body, contract, templateFile) {
  */
 async function readRenderRequest(reportId, req, res) {
   if (!reportContractPath(ARTIFACTS_DIR, reportId)) {
-    json(res, 404, { error: 'REPORT_NOT_FOUND', code: 'REPORT_NOT_FOUND' });
+    json(res, 404, fixedError('REPORT_NOT_FOUND'));
     return null;
   }
   let body = null;
@@ -506,7 +513,7 @@ async function readRenderRequest(reportId, req, res) {
     body = JSON.parse((await readBody(req)) || '{}');
   } catch { /* answered below */ }
   if (body && typeof body === 'object') return body;
-  json(res, 400, { error: 'Invalid JSON body', code: 'INVALID_BODY' });
+  json(res, 400, INVALID_BODY_RESPONSE);
   return null;
 }
 
@@ -740,7 +747,7 @@ const server = http.createServer(async (req, res) => {
     await handleRequest(req, res);
   } catch (e) {
     console.error('[server]', e.message);
-    if (!res.headersSent) json(res, 500, { error: 'INTERNAL_ERROR', code: 'INTERNAL_ERROR' });
+    if (!res.headersSent) json(res, 500, INTERNAL_ERROR_BODY);
   }
 });
 
@@ -895,7 +902,7 @@ async function fetchReportSelectors(selectorMatch, url, req, res) {
     json(res, 200, { items: rows, totalCount, hasMore: offset + rows.length < totalCount });
   } catch (e) {
     console.error('[selector]', e.message);
-    json(res, 500, { error: 'SELECTOR_FAILED', code: 'SELECTOR_FAILED' });
+    json(res, 500, fixedError('SELECTOR_FAILED'));
   }
 }
 
@@ -953,7 +960,7 @@ function getReportsList(res) {
   try { json(res, 200, listReports()); }
   catch (e) {
     console.error('[reports]', e.message);
-    json(res, 500, { error: 'INTERNAL_ERROR', code: 'INTERNAL_ERROR' });
+    json(res, 500, INTERNAL_ERROR_BODY);
   }
 }
 
