@@ -2,7 +2,9 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   createDatadogAdapter,
+  TELEMETRY_SDK_ERROR_PREFIXES,
   describeRejectionReason,
+  isTelemetrySdkError,
   resolveTracingUrls,
   sanitizeDatadogEvent,
   toDatadogFlagKey,
@@ -632,6 +634,63 @@ describe('createDatadogAdapter — unhandled rejection reason type', () => {
     assert.equal('unhandled_reason_type' in (action.context ?? {}), false);
     const none = await send(unhandled());
     assert.equal('unhandled_reason_type' in (none.context ?? {}), false);
+  });
+});
+
+describe('createDatadogAdapter — drops internal errors of other telemetry SDKs', () => {
+  const CWR = 'CWR: Failed to retrieve Cognito identity: SyntaxError: Unexpected token \'<\', "<html><bod"... is not valid JSON';
+  const error = (message, handling = 'unhandled') => ({ type: 'error', error: { message, handling } });
+  async function run(event, domainContext) {
+    const { adapter, sdk } = configured();
+    await adapter.init();
+    return runBeforeSend(sdk.initOptions().beforeSend, event, domainContext);
+  }
+
+  it('drops an unhandled AWS RUM error', async () => {
+    assert.equal((await run(error(CWR), { error: new Error(CWR) })).dropped, true);
+  });
+
+  it('keeps a handled error with the same message', async () => {
+    assert.equal((await run(error(CWR, 'handled'), { error: 1 })).dropped, false);
+  });
+
+  it('keeps other unhandled errors, including a prefix that is not at the start', async () => {
+    for (const message of ['Uncaught 1', 'x CWR: y']) {
+      const out = await run(error(message), { error: 404 });
+      assert.equal(out.dropped, false);
+      assert.equal(out.event.context.unhandled_reason_type, 'number');
+    }
+  });
+
+  it('keeps an unhandled error without a usable message, without throwing', async () => {
+    for (const event of [
+      { type: 'error', error: { handling: 'unhandled' } },
+      error(42),
+      { type: 'error', error: null },
+    ]) {
+      assert.equal((await run(event)).dropped, false);
+    }
+  });
+
+  it('does not touch events that are not errors', async () => {
+    const action = { type: 'action', action: { target: { name: 'CWR: x' } } };
+    assert.equal((await run(action)).dropped, false);
+  });
+
+  it('isTelemetrySdkError never throws and reads only the prefix', () => {
+    assert.equal(isTelemetrySdkError(error(CWR)), true);
+    assert.equal(isTelemetrySdkError(error(CWR, 'handled')), false);
+    assert.equal(isTelemetrySdkError({ type: 'action', error: { handling: 'unhandled', message: CWR } }), false);
+    assert.equal(isTelemetrySdkError(error('x CWR: y')), false);
+    assert.equal(isTelemetrySdkError(undefined), false);
+    assert.equal(isTelemetrySdkError(null), false);
+    const hostile = { type: 'error', error: { handling: 'unhandled', get message() { throw new Error('boom'); } } };
+    assert.equal(isTelemetrySdkError(hostile), false);
+  });
+
+  it('keeps the prefix list closed', () => {
+    assert.deepEqual([...TELEMETRY_SDK_ERROR_PREFIXES], ['CWR: ']);
+    assert.equal(Object.isFrozen(TELEMETRY_SDK_ERROR_PREFIXES), true);
   });
 });
 
