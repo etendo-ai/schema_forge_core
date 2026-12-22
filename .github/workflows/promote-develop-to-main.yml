@@ -139,6 +139,12 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Trigger Sonar analysis of main
+        if: ${{ inputs.dry_run == false && steps.push.outputs.pushed == 'true' }}
+        run: gh workflow run sonar-scan.yml --ref main
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
       - name: Dry run — push skipped
         if: ${{ inputs.dry_run == true }}
         run: |
