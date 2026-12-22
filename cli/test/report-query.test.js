@@ -13,6 +13,7 @@ import { join } from 'node:path';
 
 import { handleReportQuery, buildQueryResponse, runReportSql, isChartTreeRender, isGroupsTree, isGroupsTreeRender, reportAccessId, invalidDateParam, isCalendarDay } from '../src/report-query.js';
 import { buildAccountReportTree, ELEMENT_LEVEL_RANK } from '../src/report-grouping.js';
+import { createAuthCache } from '../src/report-auth.js';
 import { maxPeriodBucketsFor } from '../src/report-periods.js';
 
 const COOKIE = '__Host-go_session=abc';
@@ -137,6 +138,30 @@ describe('handleReportQuery — session and access in parallel (ETP-6146)', () =
   });
 });
 
+describe('handleReportQuery — authCache (ETP-6601)', () => {
+  it('a second query skips both Tomcat calls, yet checks CSRF and the organization again', async () => {
+    let calls = 0;
+    const answer = sessionFetch();
+    const fetchImpl = (url) => { calls += 1; return answer(url); };
+    const authCache = createAuthCache();
+    const query = (headers = {}) => {
+      const pool = fakePool();
+      return handleReportQuery(
+        { reportId: 'profit-loss', headers: { cookie: COOKIE, 'x-go-csrf': CSRF, ...headers }, method: 'POST', body: { params: { orgId: 'O1' } } },
+        { artifactsDir, etendoBase: 'x', createPool: () => pool, fetchImpl, authCache },
+      ).then((res) => ({ ...res, pool }));
+    };
+    assert.equal((await query()).status, 200);
+    const second = await query();
+    assert.equal(second.status, 200);
+    assert.equal(calls, 2);
+    assert.ok(second.pool.queries[0].includes('FROM ad_org WHERE'), 'the org check still reads the DB');
+    const forged = await query({ 'x-go-csrf': 'wrong' });
+    assert.equal(forged.body.code, 'CSRF_REJECTED');
+    assert.deepEqual(forged.pool.queries, []);
+  });
+});
+
 describe('handleReportQuery — shared pool (ETP-6146)', () => {
   const sharedPool = (queryImpl) => {
     const client = { processID: 7, released: [], query: queryImpl, release: (a) => client.released.push(a) };
@@ -152,6 +177,41 @@ describe('handleReportQuery — shared pool (ETP-6146)', () => {
     const res = await run(pool);
     assert.equal(res.status, 200);
     assert.deepEqual(pool.client.released, [undefined]);
+  });
+
+  describe('timings (ETP-6601)', () => {
+    const slow = (ms, value) => new Promise((resolve) => setTimeout(() => resolve(value), ms));
+    const timedRun = (timings, over = {}) => handleReportQuery(
+      { reportId: 'profit-loss', headers: { cookie: COOKIE, 'x-go-csrf': CSRF }, method: 'POST', body: { params: { orgId: 'O1' } }, ...over },
+      {
+        artifactsDir,
+        etendoBase: 'x',
+        pool: { connect: () => slow(30, sharedPool((sql) => slow(sql.includes('ad_org') ? 20 : 40, { rows: [node('root')] })).client) },
+        fetchImpl: async (url) => slow(10, await sessionFetch()(url)),
+        ...(timings ? { timings } : {}),
+      },
+    );
+
+    it('fills timings for auth, wait, org, sql and serialize on a shared-pool query', async () => {
+      const timings = {};
+      const res = await timedRun(timings);
+      assert.equal(res.status, 200);
+      assert.deepEqual(Object.keys(res), ['status', 'body']);
+      assert.deepEqual(Object.keys(timings), ['auth', 'wait', 'org', 'sql', 'serialize']);
+      // Each mark holds its own stretch only (1 ms of timer slack).
+      assert.ok(timings.auth >= 9 && timings.wait >= 29 && timings.org >= 19 && timings.sql >= 39, JSON.stringify(timings));
+    });
+
+    it('a refused session fills auth only', async () => {
+      const timings = {};
+      const res = await timedRun(timings, { headers: { cookie: COOKIE } });
+      assert.equal(res.body.code, 'CSRF_REJECTED');
+      assert.deepEqual(Object.keys(timings), ['auth']);
+    });
+
+    it('works without timings', async () => {
+      assert.equal((await timedRun()).status, 200);
+    });
   });
 
   it('a statement timeout answers 504 REPORT_TIMEOUT', async () => {
