@@ -48,6 +48,7 @@ The dev plugin's render does not map NEO errors this way yet (it still answers 5
 - `assertReportAccess(session, reportId, { etendoBase })` reads NEO `myreportaccess` (`SFMyReportAccess` in `com.etendoerp.go`). `governed` lists the report ids the Informes access catalog controls; `reportAccess` lists the ones the role can open (any tier). A governed report missing from `reportAccess` throws `403 REPORT_ACCESS_DENIED`. A report outside `governed` (a printable, a report open by design) passes.
 - Fail closed: a network error, a non-2xx answer or an unreadable body throws `502 REPORT_ACCESS_UNAVAILABLE`. It is never reported as 401 or 403.
 - Deploy skew: a backend that does not send `governed` yet (older `com.etendoerp.go`) is not enforced. Drop that branch once every environment runs the module version that sends it.
+- `assertSelectorAccess(session, type, { etendoBase })` (ETP-6786) guards `GET /api/report-selectors/:type`: `403 SELECTOR_ACCESS_DENIED` unless `type` is in `selectors` of the same answer. There is no deploy-skew pass here: without the list every selector is refused, so `com.etendoerp.go` must be deployed first.
 
 ## `expandedNodeIds` (`cli/src/report-grouping.js`)
 

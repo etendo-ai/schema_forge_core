@@ -237,6 +237,23 @@ function unwrapNeoResult(body) {
   return typeof result === 'string' ? JSON.parse(result) : result;
 }
 
+/** The session role's report access as NEO answers it (`myreportaccess`); any failure is a 502. */
+async function readReportAccess(session, { etendoBase, fetchImpl }) {
+  const unavailable = (msg) => new ReportAuthError(502, 'REPORT_ACCESS_UNAVAILABLE', msg);
+  let res;
+  try {
+    res = await fetchImpl(`${etendoBase}/sws/neo/myreportaccess`, { headers: session?.forwardHeaders || {} });
+  } catch (e) {
+    throw unavailable(e.message);
+  }
+  if (!res.ok) throw unavailable(`Etendo report access check returned ${res.status}`);
+  try {
+    return unwrapNeoResult(await res.json());
+  } catch {
+    throw unavailable('Unreadable report access response');
+  }
+}
+
 /**
  * ETP-6080: rejects a report the session's role cannot open, BEFORE any report
  * data is read. The source is the same map the report catalog uses, NEO's
@@ -255,23 +272,28 @@ function unwrapNeoResult(body) {
  * @throws {ReportAuthError} 403 REPORT_ACCESS_DENIED, 502 REPORT_ACCESS_UNAVAILABLE
  */
 export async function assertReportAccess(session, reportId, { etendoBase, fetchImpl = fetch } = {}) {
-  const unavailable = (msg) => new ReportAuthError(502, 'REPORT_ACCESS_UNAVAILABLE', msg);
-  let res;
-  try {
-    res = await fetchImpl(`${etendoBase}/sws/neo/myreportaccess`, { headers: session?.forwardHeaders || {} });
-  } catch (e) {
-    throw unavailable(e.message);
-  }
-  if (!res.ok) throw unavailable(`Etendo report access check returned ${res.status}`);
-  let data;
-  try {
-    data = unwrapNeoResult(await res.json());
-  } catch {
-    throw unavailable('Unreadable report access response');
-  }
+  const data = await readReportAccess(session, { etendoBase, fetchImpl });
   if (!Array.isArray(data?.governed)) return;
   if (data.governed.includes(reportId) && !data.reportAccess?.[reportId]) {
     throw new ReportAuthError(403, 'REPORT_ACCESS_DENIED', 'The role has no access to this report');
+  }
+}
+
+/**
+ * ETP-6786: rejects a report selector the session's role cannot read, BEFORE any selector query.
+ * `selectors` in NEO's `myreportaccess` lists the selector types used by the reports the role can
+ * open; which report uses which selector is decided only there. Unlike `assertReportAccess`, a
+ * backend that does not send the list is refused: a selector lists company records.
+ *
+ * @param {{forwardHeaders: object}} session from resolveReportSession
+ * @param {string} type the selector type
+ * @param {{etendoBase: string, fetchImpl?: Function}} deps
+ * @throws {ReportAuthError} 403 SELECTOR_ACCESS_DENIED, 502 REPORT_ACCESS_UNAVAILABLE
+ */
+export async function assertSelectorAccess(session, type, { etendoBase, fetchImpl = fetch } = {}) {
+  const data = await readReportAccess(session, { etendoBase, fetchImpl });
+  if (!Array.isArray(data?.selectors) || !data.selectors.includes(type)) {
+    throw new ReportAuthError(403, 'SELECTOR_ACCESS_DENIED', 'The role has no access to this selector');
   }
 }
 

@@ -23,6 +23,7 @@ import http from 'node:http';
 
 import {
   assertReportAccess,
+  assertSelectorAccess,
   ReportAuthError,
   extractSessionCookie,
   resolveReportSession,
@@ -529,5 +530,47 @@ describe('assertReportAccess', () => {
     const bad = async () => ({ ok: true, status: 200, json: async () => ({ result: '{not json' }) });
     await assert.rejects(assertReportAccess(SESSION, 'profit-loss', { etendoBase: 'x', fetchImpl: bad }),
       (e) => e.status === 502);
+  });
+});
+
+describe('assertSelectorAccess (ETP-6786)', () => {
+  const SESSION = { forwardHeaders: { Cookie: 'c=1' } };
+  const TYPES = [
+    'bpartner', 'bpartner-customer', 'bpartner-vendor', 'product', 'product-all', 'product-stockable',
+    'warehouse', 'product-category', 'project', 'costcenter', 'org', 'account', 'accounting',
+    'acctschema', 'year', 'currency', 'tax', 'tax-category',
+  ];
+  const neo = (payload, { ok = true, status = 200 } = {}) => async () => ({
+    ok, status, json: async () => ({ result: JSON.stringify(payload) }),
+  });
+  const check = (type, fetchImpl) => assertSelectorAccess(SESSION, type, { etendoBase: 'http://e', fetchImpl });
+  const rejects = (promise, status, code) => assert.rejects(promise,
+    (e) => e instanceof ReportAuthError && e.status === status && e.code === code);
+
+  for (const type of TYPES) {
+    it(`${type}: 403 with no role, 403 without access, passes with access`, async () => {
+      await rejects(check(type, neo({ reportAccess: {}, selectors: [] })), 403, 'SELECTOR_ACCESS_DENIED');
+      await rejects(check(type, neo({ selectors: TYPES.filter((t) => t !== type) })), 403, 'SELECTOR_ACCESS_DENIED');
+      await check(type, neo({ selectors: [type] }));
+    });
+  }
+
+  it('asks NEO with the caller cookie', async () => {
+    const calls = [];
+    await check('org', async (url, init) => {
+      calls.push({ url, init });
+      return { ok: true, json: async () => ({ selectors: ['org'] }) };
+    });
+    assert.equal(calls[0].url, 'http://e/sws/neo/myreportaccess');
+    assert.deepEqual(calls[0].init.headers, { Cookie: 'c=1' });
+  });
+
+  it('fails closed on a backend that sends no selector list', async () => {
+    await rejects(check('org', neo({ governed: [], reportAccess: {} })), 403, 'SELECTOR_ACCESS_DENIED');
+  });
+
+  it('fails closed with 502 when the check cannot be answered', async () => {
+    await rejects(check('org', neo({}, { ok: false, status: 500 })), 502, 'REPORT_ACCESS_UNAVAILABLE');
+    await rejects(check('org', async () => { throw new Error('down'); }), 502, 'REPORT_ACCESS_UNAVAILABLE');
   });
 });
