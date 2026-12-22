@@ -19,6 +19,11 @@
  * version drops it, the builder FAILS CLOSED — it returns a client that sends nothing —
  * and the host's real-SDK test (H4c) turns red.
  *
+ * The SDK fetches its Cognito credentials asynchronously, inside itself: a failure there (for
+ * example `CWR: Failed to retrieve Cognito identity`) is an unhandled rejection that this
+ * adapter cannot catch. The Datadog adapter drops it in `beforeSend` (`isTelemetrySdkError` and
+ * its closed `TELEMETRY_SDK_ERROR_PREFIXES` list in `./datadog.js`).
+ *
  * Configurable from the host, with conservative defaults: approved metadata and detail
  * keys, cookies (off), sample rate and telemetries.
  */
