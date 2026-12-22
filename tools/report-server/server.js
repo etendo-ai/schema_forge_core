@@ -36,7 +36,7 @@ import { handleReportQuery, runReportSql, isChartTreeRender, isGroupsTreeRender,
 import { buildRenderGroupsTree, groupsTemplateFile } from '../../cli/src/report-groups.js';
 import { xlsxSheetOptionsFor, applyXlsxSheetOptions } from '../../cli/src/xlsx-sheet-options.js';
 import { getSharedPool, withReportClient, closeSharedPool, abortOnClose, getRenderStatementTimeoutMs, ReportTimeoutError } from '../../cli/src/report-db.js';
-import { sendJson as json } from '../../cli/src/report-http.js';
+import { addTiming, sendJson as json, setServerTiming, timed } from '../../cli/src/report-http.js';
 import { reportUpstreamError, reportUpstreamErrorBody } from '../../cli/src/report-upstream.js';
 import { buildPeriodMeta, normalizeCompareMode, maxPeriodBucketsFor } from '../../cli/src/report-periods.js';
 
@@ -443,12 +443,13 @@ async function queryReport(queryMatch, req, res) {
   }
   // ETP-6146: cancel the running SQL when the browser aborts (a newer filter change).
   const { signal, dispose } = abortOnClose(res);
+  const timings = {};
   try {
     const result = await handleReportQuery(
       { reportId: queryMatch[1], headers: req.headers, method: req.method, body },
-      { artifactsDir: ARTIFACTS_DIR, etendoBase: ETENDO_URL, pool: await getPool(), signal },
+      { artifactsDir: ARTIFACTS_DIR, etendoBase: ETENDO_URL, pool: await getPool(), signal, timings },
     );
-    if (!signal.aborted) await json(res, result.status, result.body);
+    if (!signal.aborted) await json(res, result.status, result.body, timings);
   } finally {
     dispose();
   }
@@ -499,6 +500,8 @@ async function renderReport(renderMatch, req, res) {
   // data fetch — a missing/invalid/CSRF-rejected session must reach the SPA
   // with the exact status resolveReportSession decided (401/403/502), never
   // a generic 500, and must never touch the DB or call NEO at all.
+  const timings = {};
+  const authStart = performance.now();
   let session;
   try {
     session = await resolveReportSession(req.headers, { method: req.method, etendoBase: ETENDO_URL });
@@ -509,15 +512,17 @@ async function renderReport(renderMatch, req, res) {
     await json(res, status, errorBody);
     return;
   }
+  addTiming(timings, 'auth', authStart);
 
-  const denied = await checkRenderOrgAccess(reportId, session, params);
+  const denied = await timed(timings, 'org', () => checkRenderOrgAccess(reportId, session, params));
   if (denied) {
     await json(res, denied.status, denied.body);
     return;
   }
 
   try {
-    const result = await fetchReportData(reportId, { limit, session, params, locale, format });
+    const result = await timed(timings, 'sql', () => fetchReportData(reportId, { limit, session, params, locale, format }));
+    const renderStart = performance.now();
     const { contract, documentData, neoMeta = {}, companyLogoDataUrl } = result;
     const {
       rows, chartMeta, groupLabel, descriptionLabel, dimensionLabel, dimensionField, tbGroups, openingRows,
@@ -583,7 +588,11 @@ async function renderReport(renderMatch, req, res) {
     await injectDocumentQr(documentData, templateData);
     // HTML: render with Handlebars locally
     if (format === 'html') {
-      renderTemplateWithHelpers(helpersCode, templateContent, templateData, res);
+      const html = renderTemplateWithHelpers(helpersCode, templateContent, templateData);
+      addTiming(timings, 'render', renderStart);
+      setServerTiming(res, timings);
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(html);
       return;
     }
 
@@ -640,6 +649,8 @@ async function renderReport(renderMatch, req, res) {
     // ETP-6711: an Excel whose template opts in (contract.xlsxSheet) gets a frozen header row and an autofilter.
     const xlsxTemplateFile = xlsxTemplateName(perFormatTemplatePath, templatePath, perFormatTemplateFile);
     const buffer = await finalizeRenderedBody(format, body, contract, xlsxTemplateFile);
+    addTiming(timings, 'render', renderStart);
+    setServerTiming(res, timings);
     res.writeHead(200, { 'Content-Type': contentType });
     res.end(buffer);
 
@@ -882,16 +893,14 @@ function getRowCount(rows) {
   return Array.isArray(rows) ? rows.length : undefined;
 }
 
-function renderTemplateWithHelpers(helpersCode, templateContent, templateData, res) {
+function renderTemplateWithHelpers(helpersCode, templateContent, templateData) {
   const Handlebars = _require('handlebars');
   // Register the trusted in-repo helper set — no dynamic code execution.
   // helpersCode is read (not executed) only to preserve a report's formatNumber
   // decimals. Document QR codes are precomputed as data (header.qrDataUrl) by
   // injectDocumentQr() before this synchronous compile — never as a helper.
   registerReportHelpers(Handlebars, helpersCode);
-  const html = Handlebars.compile(templateContent)(templateData);
-  res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-  res.end(html);
+  return Handlebars.compile(templateContent)(templateData);
 }
 
 // Document (print-*) reports render a QR of the header. QRCode.toDataURL is

@@ -20,6 +20,7 @@ import { buildAccountReportTree, buildChartAccountTree, parseExpandedNodeIds, bu
 import { buildGroupsQueryAnswer } from './report-groups.js';
 import { assertNoPeriodsToken, buildPeriodValues, comparedPeriodsFor, substitutePeriods, hasPeriods, hullParams, SCREEN_MAX_BUCKETS } from './report-periods.js';
 import { withReportClient, acquireTenantSlot, isStatementTimeout, ReportTimeoutError, ReportCancelledError } from './report-db.js';
+import { addTiming, timed } from './report-http.js';
 import { resolveReportSession, reportAuthErrorBody, assertReportOrgAccess, assertReportAccess, accessCheckSession } from './report-auth.js';
 
 const REPORT_ID_SHAPE = /^[\w-]+$/;
@@ -330,10 +331,13 @@ function prepareQueryRequest(artifactsDir, reportId, body) {
  *   connection is checked out per request, its SQL is cancelled on `signal`
  * @param {AbortSignal} [deps.signal] aborts when the client disconnects
  * @param {Function} [deps.fetchImpl] session lookup fetch (tests)
+ * @param {Record<string, number>} [deps.timings] filled with the ms spent in
+ *   `auth`, `wait` (tenant queue + connection), `org`, `sql` and `serialize`
  * @returns {Promise<{status: number, body: object}>}
  */
-export async function handleReportQuery({ reportId, headers, method, body = {} }, { artifactsDir, etendoBase, createPool, pool: sharedPool, signal, fetchImpl }) {
+export async function handleReportQuery({ reportId, headers, method, body = {} }, { artifactsDir, etendoBase, createPool, pool: sharedPool, signal, fetchImpl, timings }) {
   let session;
+  const authStart = performance.now();
   try {
     const deps = { etendoBase, ...(fetchImpl ? { fetchImpl } : {}) };
     // The access check needs only the cookie and Origin, so it runs alongside
@@ -347,6 +351,8 @@ export async function handleReportQuery({ reportId, headers, method, body = {} }
     await accessP;
   } catch (e) {
     return reportAuthErrorBody(e);
+  } finally {
+    addTiming(timings, 'auth', authStart);
   }
 
   const { contract, params, limit, isSplit, error: requestError } = prepareQueryRequest(artifactsDir, reportId, body);
@@ -356,16 +362,19 @@ export async function handleReportQuery({ reportId, headers, method, body = {} }
   // never a throw: the dev engine's middleware has no outer catch.
   let pool;
   let releaseSlot;
+  const waitStart = performance.now();
   try {
     const work = async (db) => {
-      await assertReportOrgAccess(db, session, { contract, params });
+      addTiming(timings, 'wait', waitStart);
+      await timed(timings, 'org', () => assertReportOrgAccess(db, session, { contract, params }));
       const ctx = { clientId: session.clientId, params, locale: body.locale };
       if (isSplit) {
-        const split = await runSplit(db, contract, ctx);
+        const split = await timed(timings, 'sql', () => runSplit(db, contract, ctx));
         return { status: 200, body: Array.isArray(split) ? { kind: 'split', rows: split } : { kind: 'split', ...split } };
       }
-      const result = await runReportSql(db, contract, { ...ctx, limit, chartTree: isChartTree(contract) });
-      return { status: 200, body: buildQueryResponse(contract, params, { ...result, locale: body.locale }) };
+      const result = await timed(timings, 'sql', () => runReportSql(db, contract, { ...ctx, limit, chartTree: isChartTree(contract) }));
+      const answer = await timed(timings, 'serialize', () => buildQueryResponse(contract, params, { ...result, locale: body.locale }));
+      return { status: 200, body: answer };
     };
     if (sharedPool) {
       releaseSlot = await acquireTenantSlot(session.clientId, signal);

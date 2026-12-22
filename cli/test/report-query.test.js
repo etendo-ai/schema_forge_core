@@ -154,6 +154,41 @@ describe('handleReportQuery — shared pool (ETP-6146)', () => {
     assert.deepEqual(pool.client.released, [undefined]);
   });
 
+  describe('timings (ETP-6601)', () => {
+    const slow = (ms, value) => new Promise((resolve) => setTimeout(() => resolve(value), ms));
+    const timedRun = (timings, over = {}) => handleReportQuery(
+      { reportId: 'profit-loss', headers: { cookie: COOKIE, 'x-go-csrf': CSRF }, method: 'POST', body: { params: { orgId: 'O1' } }, ...over },
+      {
+        artifactsDir,
+        etendoBase: 'x',
+        pool: { connect: () => slow(30, sharedPool((sql) => slow(sql.includes('ad_org') ? 20 : 40, { rows: [node('root')] })).client) },
+        fetchImpl: async (url) => slow(10, await sessionFetch()(url)),
+        ...(timings ? { timings } : {}),
+      },
+    );
+
+    it('fills timings for auth, wait, org, sql and serialize on a shared-pool query', async () => {
+      const timings = {};
+      const res = await timedRun(timings);
+      assert.equal(res.status, 200);
+      assert.deepEqual(Object.keys(res), ['status', 'body']);
+      assert.deepEqual(Object.keys(timings), ['auth', 'wait', 'org', 'sql', 'serialize']);
+      // Each mark holds its own stretch only (1 ms of timer slack).
+      assert.ok(timings.auth >= 9 && timings.wait >= 29 && timings.org >= 19 && timings.sql >= 39, JSON.stringify(timings));
+    });
+
+    it('a refused session fills auth only', async () => {
+      const timings = {};
+      const res = await timedRun(timings, { headers: { cookie: COOKIE } });
+      assert.equal(res.body.code, 'CSRF_REJECTED');
+      assert.deepEqual(Object.keys(timings), ['auth']);
+    });
+
+    it('works without timings', async () => {
+      assert.equal((await timedRun()).status, 200);
+    });
+  });
+
   it('a statement timeout answers 504 REPORT_TIMEOUT', async () => {
     const pool = sharedPool(async (sql) => {
       if (sql.includes('ad_org')) return { rows: [{ '?column?': 1 }] };

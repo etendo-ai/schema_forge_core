@@ -569,7 +569,7 @@ describe('report i18n', () => {
     it('checks the role may open the report before the org check on /render (ETP-6080)', () => {
       // ETP-6417: the id checked is the contract's `accessReportId` when it declares one, else the requested id.
       const access = SERVER_SRC.indexOf('await assertReportAccess(session, reportAccessId(ARTIFACTS_DIR, reportId), { etendoBase: ETENDO_URL })');
-      const org = SERVER_SRC.indexOf('await checkRenderOrgAccess(reportId, session, params)');
+      const org = SERVER_SRC.indexOf('() => checkRenderOrgAccess(reportId, session, params)');
       assert.ok(access > 0 && access < org, 'assertReportAccess must run before the org check on /render');
     });
 

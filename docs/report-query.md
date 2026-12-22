@@ -37,6 +37,24 @@ Errors are `{ error, code }`:
 
 The dev plugin's render does not map NEO errors this way yet (it still answers 500); see follow-up: Dev report plugin parity for NEO client errors.
 
+## Compression and `Server-Timing` (ETP-6601)
+
+`cli/src/report-http.js`, production report server only (the dev plugin writes its own answers).
+
+- Every JSON answer of 1 KB or more is gzipped (level 1, off the event loop) when `Accept-Encoding` names gzip. It always carries `Vary: Accept-Encoding`. The HTML and binary answers of `/render` are not compressed here.
+- `/query` and a successful `/render` carry `Server-Timing`, in ms, so the browser's network panel shows where the time went. A request refused early carries only the marks it reached.
+
+| Mark | Route | Time spent in |
+|---|---|---|
+| `auth` | both | session lookup and report access check |
+| `wait` | `/query` | tenant queue and pool connection |
+| `org` | both | organization access check (on `/render` it includes reading the contract) |
+| `sql` | both | the report's SQL; on `/render` it includes the connection, the company logo, and the NEO call of a `source: 'neo'` report |
+| `serialize` | `/query` | building the answer, stringify and gzip |
+| `render` | `/render` | grouping, template and jsreport |
+
+`handleReportQuery` fills the optional `timings` dep; without it nothing is measured.
+
 ## One SQL runner
 
 `runReportSql(pool, contract, { clientId, params, locale, limit, mainSql })` runs the contract's main query plus the optional `openingQuery` and `operandsQuery`, with the same placeholder rules everywhere. `/query`, the report-server `/render` and the dev plugin's render all call it, so the screen and the exports read the same numbers. `limit` is spliced into the SQL text, so anything but a positive safe integer throws a `TypeError`.

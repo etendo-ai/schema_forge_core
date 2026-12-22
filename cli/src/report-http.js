@@ -19,6 +19,11 @@ function acceptsGzip(header) {
   });
 }
 
+/** Adds the ms since `start` (a `performance.now()`) to `timings[key]`; a no-op without `timings`. */
+export function addTiming(timings, key, start) {
+  if (timings) timings[key] = (timings[key] || 0) + performance.now() - start;
+}
+
 /**
  * Runs `fn` and adds its duration (ms) to `timings[key]`, also when it throws.
  * @param {Record<string, number>|undefined} timings nothing is measured without it
@@ -28,7 +33,7 @@ export async function timed(timings, key, fn) {
   try {
     return await fn();
   } finally {
-    if (timings) timings[key] = (timings[key] || 0) + performance.now() - start;
+    addTiming(timings, key, start);
   }
 }
 
