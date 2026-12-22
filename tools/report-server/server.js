@@ -510,9 +510,11 @@ async function readRenderRequest(reportId, req, res) {
   return null;
 }
 
-async function renderReport(renderMatch, req, res) {
-  const reportId = renderMatch[1];
-
+/**
+ * The front of /render: the session and the report access first, then the request (readRenderRequest).
+ * Answers the error itself and returns null, or returns { session, parsed }.
+ */
+async function openRenderRequest(reportId, req, res) {
   // ETP-5460: resolve identity from the session cookie BEFORE any report
   // data fetch — a missing/invalid/CSRF-rejected session must reach the SPA
   // with the exact status resolveReportSession decided (401/403/502), never
@@ -525,11 +527,18 @@ async function renderReport(renderMatch, req, res) {
   } catch (e) {
     const { status, body: errorBody } = reportAuthErrorBody(e);
     json(res, status, errorBody);
-    return;
+    return null;
   }
-
   const parsed = await readRenderRequest(reportId, req, res);
-  if (!parsed) return;
+  return parsed ? { session, parsed } : null;
+}
+
+async function renderReport(renderMatch, req, res) {
+  const reportId = renderMatch[1];
+
+  const opened = await openRenderRequest(reportId, req, res);
+  if (!opened) return;
+  const { session, parsed } = opened;
   // `dynamicLabels` (ETP-6618): an interactive view's export names its filters as the panel does (report-filters.js).
   const { format = 'html', limit, params = {}, locale = 'en_US', dynamicLabels = false } = parsed;
 
