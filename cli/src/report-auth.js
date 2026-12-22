@@ -19,7 +19,7 @@
  * spec id 454 (capability: report-session-auth) for the full rationale and
  * the status-mapping table this module implements.
  */
-import { timingSafeEqual } from 'node:crypto';
+import { createHash, timingSafeEqual } from 'node:crypto';
 import { resolvePlaceholderValue } from './report-sql.js';
 
 const SESSION_COOKIE_NAME = '__Host-go_session';
@@ -75,28 +75,36 @@ function constantTimeEqual(a, b) {
 }
 
 /**
- * Resolves the caller's identity from the session cookie forwarded on
- * `headers`, calling `GET ${etendoBase}/sws/go/session`.
+ * ETP-6601: remembers Etendo's session and report-access answers for `ttlMs`,
+ * so a run of filter changes does not ask Tomcat each time. It keeps the answer
+ * body, never the verdict: CSRF, the report and the organization are checked on
+ * every request. Accepted cost: a closed session, or a role or access change,
+ * can keep reading reports up to `ttlMs` (use does not extend it). Changing
+ * role or environment rotates the cookie, so it applies at once.
  *
- * Status mapping (never deviate — a 502 must never be reported as 401, or a
- * transient Etendo blip logs the user out client-side; see `apiFetch`'s
- * `on401` handler):
- *   - no cookie / Etendo non-2xx below 500 / no resolvable clientId -> 401
- *   - CSRF check fails on an unsafe method                          -> 403
- *   - network error / Etendo 5xx / non-JSON response                -> 502
- *
- * @returns {Promise<{clientId: string, orgId: ?string, roleId: ?string, userId: ?string, roleOrgIds: string[], forwardHeaders: object}>}
+ * The key is hashed: the cookie is a credential and is not kept in clear.
  */
-export async function resolveReportSession(headers, {
-  method = 'GET',
-  etendoBase = 'http://localhost:8080/etendo',
-  fetchImpl = fetch,
-} = {}) {
-  const cookieHeader = getHeader(headers, 'cookie');
-  const sessionCookie = extractSessionCookie(cookieHeader);
-  if (!sessionCookie) {
-    throw new ReportAuthError(401, 'NO_SESSION', 'No session cookie');
-  }
+export function createAuthCache({ ttlMs = 30_000, max = 500, now = Date.now } = {}) {
+  const entries = new Map(); // insertion order = age, `set` always re-inserts
+  const keyOf = (kind, credential) => `${kind}:${createHash('sha256').update(credential).digest('hex')}`;
+  return {
+    get(kind, credential) {
+      const entry = entries.get(keyOf(kind, credential));
+      return entry && now() < entry.expiresAt ? entry.body : undefined;
+    },
+    set(kind, credential, body) {
+      const key = keyOf(kind, credential);
+      entries.delete(key);
+      entries.set(key, { body, expiresAt: now() + ttlMs });
+      if (entries.size > max) entries.delete(entries.keys().next().value);
+    },
+  };
+}
+
+/** The `/sws/go/session` body for this cookie; see `resolveReportSession` for the status mapping. */
+async function readSessionBody(sessionCookie, { etendoBase, fetchImpl, authCache }) {
+  const cached = authCache?.get('session', sessionCookie);
+  if (cached) return cached;
 
   let res;
   try {
@@ -121,11 +129,44 @@ export async function resolveReportSession(headers, {
     throw new ReportAuthError(502, 'SESSION_BACKEND_UNAVAILABLE', 'Non-JSON session response');
   }
 
-  const environment = body?.environment;
-  const clientId = environment?.clientId;
-  if (!environment || !clientId) {
+  if (!body?.environment?.clientId) {
     throw new ReportAuthError(401, 'NO_SESSION', 'Session has no resolvable clientId');
   }
+  authCache?.set('session', sessionCookie, body);
+  return body;
+}
+
+/**
+ * Resolves the caller's identity from the session cookie forwarded on
+ * `headers`, calling `GET ${etendoBase}/sws/go/session`.
+ *
+ * Status mapping (never deviate — a 502 must never be reported as 401, or a
+ * transient Etendo blip logs the user out client-side; see `apiFetch`'s
+ * `on401` handler):
+ *   - no cookie / Etendo non-2xx below 500 / no resolvable clientId -> 401
+ *   - CSRF check fails on an unsafe method                          -> 403
+ *   - network error / Etendo 5xx / non-JSON response                -> 502
+ *
+ * `authCache` (`createAuthCache`) skips the Etendo call for a cookie it
+ * answered recently; without it every request calls Etendo.
+ *
+ * @returns {Promise<{clientId: string, orgId: ?string, roleId: ?string, userId: ?string, roleOrgIds: string[], forwardHeaders: object}>}
+ */
+export async function resolveReportSession(headers, {
+  method = 'GET',
+  etendoBase = 'http://localhost:8080/etendo',
+  fetchImpl = fetch,
+  authCache,
+} = {}) {
+  const cookieHeader = getHeader(headers, 'cookie');
+  const sessionCookie = extractSessionCookie(cookieHeader);
+  if (!sessionCookie) {
+    throw new ReportAuthError(401, 'NO_SESSION', 'No session cookie');
+  }
+
+  const body = await readSessionBody(sessionCookie, { etendoBase, fetchImpl, authCache });
+  const { environment } = body;
+  const { clientId } = environment;
 
   const { forwardHeaders } = accessCheckSession(headers);
 
@@ -237,6 +278,23 @@ function unwrapNeoResult(body) {
   return typeof result === 'string' ? JSON.parse(result) : result;
 }
 
+/** NEO's `myreportaccess` map for the forwarded cookie; 502 when it cannot be read. */
+async function readReportAccess(forwardHeaders, { etendoBase, fetchImpl }) {
+  const unavailable = (msg) => new ReportAuthError(502, 'REPORT_ACCESS_UNAVAILABLE', msg);
+  let res;
+  try {
+    res = await fetchImpl(`${etendoBase}/sws/neo/myreportaccess`, { headers: forwardHeaders });
+  } catch (e) {
+    throw unavailable(e.message);
+  }
+  if (!res.ok) throw unavailable(`Etendo report access check returned ${res.status}`);
+  try {
+    return unwrapNeoResult(await res.json());
+  } catch {
+    throw unavailable('Unreadable report access response');
+  }
+}
+
 /**
  * ETP-6080: rejects a report the session's role cannot open, BEFORE any report
  * data is read. The source is the same map the report catalog uses, NEO's
@@ -251,23 +309,17 @@ function unwrapNeoResult(body) {
  *
  * @param {{forwardHeaders: object}} session from resolveReportSession
  * @param {string} reportId the report being rendered or queried
- * @param {{etendoBase: string, fetchImpl?: Function}} deps
+ * @param {{etendoBase: string, fetchImpl?: Function, authCache?: object}} deps `authCache`: see `createAuthCache`
  * @throws {ReportAuthError} 403 REPORT_ACCESS_DENIED, 502 REPORT_ACCESS_UNAVAILABLE
  */
-export async function assertReportAccess(session, reportId, { etendoBase, fetchImpl = fetch } = {}) {
-  const unavailable = (msg) => new ReportAuthError(502, 'REPORT_ACCESS_UNAVAILABLE', msg);
-  let res;
-  try {
-    res = await fetchImpl(`${etendoBase}/sws/neo/myreportaccess`, { headers: session?.forwardHeaders || {} });
-  } catch (e) {
-    throw unavailable(e.message);
-  }
-  if (!res.ok) throw unavailable(`Etendo report access check returned ${res.status}`);
-  let data;
-  try {
-    data = unwrapNeoResult(await res.json());
-  } catch {
-    throw unavailable('Unreadable report access response');
+export async function assertReportAccess(session, reportId, { etendoBase, fetchImpl = fetch, authCache } = {}) {
+  const forwardHeaders = session?.forwardHeaders || {};
+  // NEO also looks at where the request comes from, so that is part of the key.
+  const credential = `${forwardHeaders.Cookie}\n${forwardHeaders.Origin || forwardHeaders.Referer || ''}`;
+  let data = authCache?.get('access', credential);
+  if (!data) {
+    data = await readReportAccess(forwardHeaders, { etendoBase, fetchImpl });
+    if (Array.isArray(data?.governed)) authCache?.set('access', credential, data);
   }
   if (!Array.isArray(data?.governed)) return;
   if (data.governed.includes(reportId) && !data.reportAccess?.[reportId]) {

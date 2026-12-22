@@ -568,8 +568,8 @@ describe('report i18n', () => {
 
     it('checks the role may open the report before the org check on /render (ETP-6080)', () => {
       // ETP-6417: the id checked is the contract's `accessReportId` when it declares one, else the requested id.
-      const access = SERVER_SRC.indexOf('await assertReportAccess(session, reportAccessId(ARTIFACTS_DIR, reportId), { etendoBase: ETENDO_URL })');
-      const org = SERVER_SRC.indexOf('await checkRenderOrgAccess(reportId, session, params)');
+      const access = SERVER_SRC.indexOf('await assertReportAccess(session, reportAccessId(ARTIFACTS_DIR, reportId), { etendoBase: ETENDO_URL, authCache })');
+      const org = SERVER_SRC.indexOf('() => checkRenderOrgAccess(reportId, session, params)');
       assert.ok(access > 0 && access < org, 'assertReportAccess must run before the org check on /render');
     });
 
@@ -627,7 +627,7 @@ describe('server.js — period columns wiring (ETP-6239)', () => {
   });
 
   it('answers a ReportPeriodsError as its own status and code, not 500', () => {
-    assert.match(SERVER_SRC, /e\?\.name === 'ReportPeriodsError'\) json\(res, e\.status, \{ error: e\.message, code: e\.code \}\)/);
+    assert.match(SERVER_SRC, /e\?\.name === 'ReportPeriodsError'\) await json\(res, e\.status, \{ error: e\.message, code: e\.code \}\)/);
   });
 });
 

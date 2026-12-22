@@ -94,7 +94,7 @@ describe('server.js — /query cancel-on-close wiring (ETP-6146)', () => {
   it('aborts the SQL on close, writes nothing after an abort and removes the listener', () => {
     assert.match(slice, /abortOnClose\(res\)/);
     assert.match(slice, /pool: await getPool\(\), signal/);
-    assert.match(slice, /if \(!signal\.aborted\) json\(res/);
+    assert.match(slice, /if \(!signal\.aborted\) await json\(res/);
     assert.match(slice, /finally \{\s*\n\s*dispose\(\);/);
   });
 
