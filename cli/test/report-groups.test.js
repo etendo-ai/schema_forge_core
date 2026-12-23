@@ -555,8 +555,10 @@ describe('buildRenderGroupsTree', () => {
   const params = { groupBy: 'warehouse', thenBy: 'category' };
   const names = (r) => r.rows.map((x) => x.name);
 
-  it('prints the whole tree when the view sent neither list', () => {
-    assert.equal(buildRenderGroupsTree(ROWS, params).rows.length, 9);
+  it('prints the whole tree when the view sent neither list, or asked for every group open (`all`)', () => {
+    const whole = buildRenderGroupsTree(ROWS, params).rows;
+    assert.equal(whole.length, 9);
+    assert.deepEqual(buildRenderGroupsTree(ROWS, { ...params, expandedNodeIds: 'all' }).rows, whole);
   });
 
   it('prints only the open groups with `expandedNodeIds`, roots always', () => {

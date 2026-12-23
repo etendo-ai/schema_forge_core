@@ -1021,6 +1021,30 @@ describe('handleReportQuery — grouped listing (tree: groups, ETP-6417)', () =>
     assert.equal(isGroupsTreeRender(contract, classic), false);
   });
 
+  it('resolveRenderParams fills only what a groups render lacks, and touches no other request', () => {
+    writeContract('stock-render-params', { ...STOCK, parameters: STOCK.parameters.map((p) => (p.name === 'dateTo' ? { ...p, required: true } : p)) });
+    mkdirSync(join(artifactsDir, 'broken-contract'), { recursive: true });
+    writeFileSync(join(artifactsDir, 'broken-contract', 'report-contract.json'), '{ not json');
+    const now = new Date(2026, 11, 1, 12);
+    const today = '2026-12-01';
+    const cases = [
+      ['an explicit date is kept', {}, { dateTo: '2026-10-31' }, { dateTo: '2026-10-31', expandedNodeIds: 'all' }],
+      ['the open nodes are kept, only the date is filled', {}, { expandedNodeIds: 'none' }, { expandedNodeIds: 'none', dateTo: today }],
+      ['the visible nodes alone are enough', {}, { visibleNodeIds: 'a,b' }, { visibleNodeIds: 'a,b', dateTo: today }],
+      ['an unknown viewer gets the default', { viewer: 'other' }, {}, { expandedNodeIds: 'all', dateTo: today }],
+      ['the classic viewer drops the nodes it was sent and gets no date', { viewer: 'classic' }, { expandedNodeIds: 'a', visibleNodeIds: 'b' }, { expandedNodeIds: '', visibleNodeIds: '' }],
+    ];
+    for (const [name, opts, sent, expected] of cases) {
+      assert.deepEqual(resolveRenderParams(artifactsDir, 'stock-render-params', sent, { now, ...opts }), expected, name);
+    }
+    // Not a grouped listing, or no readable contract: the very same object comes back.
+    for (const id of ['ledger', 'neo-report', 'broken-contract', 'does-not-exist', '../etc']) {
+      const sent = { orgId: 'O1' };
+      assert.equal(resolveRenderParams(artifactsDir, id, sent, { now }), sent, id);
+      assert.deepEqual(sent, { orgId: 'O1' }, id);
+    }
+  });
+
   it('buildQueryResponse leaves every other contract alone', () => {
     const out = buildQueryResponse({ sql: { query: 'x' } }, {}, { rows: [{ a: 1 }], openingRows: null });
     assert.deepEqual(out, { kind: 'rows', rows: [{ a: 1 }], openingRows: null });
