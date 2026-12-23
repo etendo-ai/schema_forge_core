@@ -5,6 +5,7 @@ import { Readable } from 'node:stream';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { readRenderRequest } from '../src/printable-request.js';
 import { handlePrintable } from '../src/report-printables.js';
 import { prepareReportRender, paginateDocuments } from '../src/report-documents.js';
 
@@ -259,6 +260,13 @@ describe('trusted print templates', () => {
     assert.equal((await send(model)).statusCode, 200);
     assert.equal(built.at(-1).value.meta.orgName, 'Office');
     assert.equal((await send({ ...model, meta: { ...model.meta, orgName: 'untrusted' } })).statusCode, 400);
+  });
+});
+
+describe('interactive report renders', () => {
+  it('accepts the classic viewer mark inside the params of a grouped listing (ETP-6942)', async () => {
+    const body = { format: 'pdf', params: { dateTo: '2026-11-30', expandedNodeIds: '', _viewer: 'classic' }, locale: 'es_ES' };
+    assert.deepEqual(await readRenderRequest(request(body), 'inventory-stock-report'), body);
   });
 });
 
