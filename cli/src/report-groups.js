@@ -32,7 +32,7 @@
  * an item its own unit, a group (and `totals`) the unit all its items share, or `null` when they mix several, in which case its
  * `qty` is not a quantity anyone can read (kg + units) and the views show "—" for it, keeping the summed `value`.
  */
-import { cleanAmount, parseExpandedNodeIds } from './report-grouping.js';
+import { ALL_EXPANDED_NODES, cleanAmount, parseExpandedNodeIds } from './report-grouping.js';
 import { buildContractLabels, pickLabel } from './report-i18n.js';
 
 /** The dimensions a level can group by, and where each reads its id / name in a leaf row. */
@@ -484,7 +484,7 @@ function printCodeOf(r) {
  *
  *  - `visibleNodeIds` (comma-joined node_ids as /query returned them): the exact rows on screen; wins.
  *  - `expandedNodeIds`: the groups that are open; a row shows when all its ancestors are open
- *    (`none` = everything closed, so only the top rows print).
+ *    (`none` = everything closed, so only the top rows print; `all` = every group open).
  *  - neither: the whole tree.
  *
  * `meta` is what the templates read: the whole answer's totals and KPIs, the compare flag, the display
@@ -495,9 +495,10 @@ export function buildRenderGroupsTree(rows, params = {}, contract = {}, locale =
   const tree = buildGroupedTree(rows, groupsOptions(contract, params, locale));
   const visibleIds = parseExpandedNodeIds(params.visibleNodeIds);
   const expanded = parseExpandedNodeIds(params.expandedNodeIds);
+  const allOpen = expanded?.length === 1 && expanded[0] === ALL_EXPANDED_NODES;
   let shown = tree.rows;
   if (visibleIds) shown = pickNodes(tree.rows, new Set(visibleIds));
-  else if (expanded) shown = rowsUnderExpanded(tree.rows, expanded);
+  else if (expanded && !allOpen) shown = rowsUnderExpanded(tree.rows, expanded);
   return {
     rows: renderFlatFields(shown).map((r) => ({ ...r, ...renderVariation(r) })),
     meta: {

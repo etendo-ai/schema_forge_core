@@ -11,8 +11,9 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { handleReportQuery, buildQueryResponse, runReportSql, isChartTreeRender, isGroupsTree, isGroupsTreeRender, reportAccessId, invalidDateParam, isCalendarDay } from '../src/report-query.js';
+import { handleReportQuery, buildQueryResponse, runReportSql, isChartTreeRender, isGroupsTree, isGroupsTreeRender, reportAccessId, invalidDateParam, isCalendarDay, resolveRenderParams } from '../src/report-query.js';
 import { buildAccountReportTree, ELEMENT_LEVEL_RANK } from '../src/report-grouping.js';
+import { buildRenderGroupsTree } from '../src/report-groups.js';
 import { createAuthCache } from '../src/report-auth.js';
 import { maxPeriodBucketsFor } from '../src/report-periods.js';
 
@@ -1011,6 +1012,47 @@ describe('handleReportQuery — grouped listing (tree: groups, ETP-6417)', () =>
     assert.equal(isGroupsTreeRender(STOCK, { expandedNodeIds: '' }), false); // what the old viewer sends
     assert.equal(isGroupsTreeRender(STOCK, {}), false);
     assert.equal(isGroupsTreeRender({ ...STOCK, tree: undefined }, { expandedNodeIds: 'a' }), false);
+  });
+
+  it('a render that names no nodes prints the whole tree in the groups format, as of today; the classic viewer keeps NEO', () => {
+    const contract = { ...STOCK, parameters: STOCK.parameters.map((p) => (p.name === 'dateTo' ? { ...p, required: true } : p)) };
+    writeContract('stock-render', contract);
+    const now = new Date(2026, 11, 1, 0, 30); // half past midnight: the local day, not the UTC one
+    const resolve = (params) => resolveRenderParams(artifactsDir, 'stock-render', params, { now });
+
+    const api = resolve({ orgId: 'O1' });
+    assert.equal(isGroupsTreeRender(contract, api), true);
+    assert.equal(api.dateTo, '2026-12-01');
+    assert.equal(api.compareDate, undefined); // optional: no comparison
+    assert.deepEqual(buildRenderGroupsTree(LEAVES, api, contract).rows.map((r) => r.name), ['Alpha', 'Water', 'Beta', 'Water']);
+
+    const classic = resolve({ orgId: 'O1', expandedNodeIds: '', _viewer: 'classic' });
+    assert.deepEqual(classic, { orgId: 'O1', expandedNodeIds: '' }); // the mark is consumed here
+    assert.equal(isGroupsTreeRender(contract, classic), false);
+  });
+
+  it('resolveRenderParams fills only what a groups render lacks, and touches no other request', () => {
+    writeContract('stock-render-params', { ...STOCK, parameters: STOCK.parameters.map((p) => (p.name === 'dateTo' ? { ...p, required: true } : p)) });
+    mkdirSync(join(artifactsDir, 'broken-contract'), { recursive: true });
+    writeFileSync(join(artifactsDir, 'broken-contract', 'report-contract.json'), '{ not json');
+    const now = new Date(2026, 11, 1, 12);
+    const today = '2026-12-01';
+    const cases = [
+      ['an explicit date is kept', { dateTo: '2026-10-31' }, { dateTo: '2026-10-31', expandedNodeIds: 'all' }],
+      ['the open nodes are kept, only the date is filled', { expandedNodeIds: 'none' }, { expandedNodeIds: 'none', dateTo: today }],
+      ['the visible nodes alone are enough', { visibleNodeIds: 'a,b' }, { visibleNodeIds: 'a,b', dateTo: today }],
+      ['an unknown viewer gets the default', { _viewer: 'other' }, { expandedNodeIds: 'all', dateTo: today }],
+      ['the classic viewer drops the nodes it was sent and gets no date', { _viewer: 'classic', expandedNodeIds: 'a', visibleNodeIds: 'b' }, { expandedNodeIds: '', visibleNodeIds: '' }],
+    ];
+    for (const [name, sent, expected] of cases) {
+      assert.deepEqual(resolveRenderParams(artifactsDir, 'stock-render-params', sent, { now }), expected, name);
+    }
+    // Not a grouped listing, or no readable contract: the very same object comes back.
+    for (const id of ['ledger', 'neo-report', 'broken-contract', 'does-not-exist', '../etc']) {
+      const sent = { orgId: 'O1' };
+      assert.equal(resolveRenderParams(artifactsDir, id, sent, { now }), sent, id);
+      assert.deepEqual(sent, { orgId: 'O1' }, id);
+    }
   });
 
   it('buildQueryResponse leaves every other contract alone', () => {
