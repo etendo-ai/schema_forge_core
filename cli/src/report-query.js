@@ -296,7 +296,11 @@ export function invalidDateParam(contract, params, now = new Date()) {
   return null;
 }
 
-/** The /render body's `viewer` value of the classic viewer: the report prints from its own source and templates. */
+/**
+ * How the classic viewer names itself in a /render: `params._viewer: 'classic'` (ETP-6942). It travels inside the params
+ * because a server without `resolveRenderParams` accepts it there and ignores it, so the frontend can ship first.
+ */
+export const VIEWER_PARAM = '_viewer';
 export const CLASSIC_VIEWER = 'classic';
 
 /**
@@ -304,18 +308,20 @@ export const CLASSIC_VIEWER = 'classic';
  * checks, the SQL, the headers and the printed filters of both engines read the same values.
  *
  * Only a `tree: 'groups'` report is affected; any other one gets its params back as they were:
+ *  - `_viewer: 'classic'`: the report prints from its own source and templates, whatever nodes were sent;
  *  - no expanded or visible nodes: the whole tree prints, in the groups format (`expandedNodeIds: 'all'`);
  *  - a required date left out: today, on the clock the `noFuture` check reads (the SQL cannot run without it).
  *
- * `viewer: 'classic'` (top level of the request body, so it is never a param: neither the NEO handler nor the printed
- * filters see it) keeps the report's own source and templates. A report with no readable contract is left to the render's own error.
+ * `_viewer` is never in the result: neither the NEO handler nor the printed filters see it. A report with no readable
+ * contract is left to the render's own error.
  */
-export function resolveRenderParams(artifactsDir, reportId, params, { viewer, now = new Date() } = {}) {
+export function resolveRenderParams(artifactsDir, reportId, params, { now = new Date() } = {}) {
   const contract = readContract(artifactsDir, reportId);
   if (!isGroupsTree(contract)) return params;
-  const asksGroups = isGroupsTreeRender(contract, params);
-  if (viewer === CLASSIC_VIEWER) return asksGroups ? { ...params, expandedNodeIds: '', visibleNodeIds: '' } : params;
-  const resolved = asksGroups ? { ...params } : { ...params, expandedNodeIds: ALL_EXPANDED_NODES };
+  const { [VIEWER_PARAM]: viewer, ...sent } = params || {};
+  const asksGroups = isGroupsTreeRender(contract, sent);
+  if (viewer === CLASSIC_VIEWER) return asksGroups ? { ...sent, expandedNodeIds: '', visibleNodeIds: '' } : sent;
+  const resolved = asksGroups ? sent : { ...sent, expandedNodeIds: ALL_EXPANDED_NODES };
   for (const p of contract.parameters || []) {
     if (p.type === 'date' && p.required && !resolved[p.name]) resolved[p.name] = dayFromToday(0, now);
   }

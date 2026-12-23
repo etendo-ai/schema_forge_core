@@ -664,12 +664,12 @@ describe('server.js — groups tree render wiring (ETP-6417)', () => {
     assert.match(SERVER_SRC, /chartMeta: groups\.meta/);
   });
 
-  it('resolves the params once, before the org check, and keeps `viewer` out of them and of the NEO body (ETP-6942)', () => {
-    const resolved = SERVER_SRC.indexOf('const params = resolveRenderParams(ARTIFACTS_DIR, reportId, sentParams, { viewer })');
+  it('resolves the params once, before the org check, and only the resolved ones travel, to NEO too (ETP-6942)', () => {
+    const resolved = SERVER_SRC.indexOf('const params = resolveRenderParams(ARTIFACTS_DIR, reportId, sentParams)');
     assert.ok(resolved > 0 && resolved < SERVER_SRC.indexOf('() => checkRenderOrgAccess(reportId, session, params)'));
     assert.equal(SERVER_SRC.match(/resolveRenderParams\(/g).length, 1);
-    // `viewer` is read next to `params`, and past that call only the resolved params travel, to NEO too.
-    assert.match(SERVER_SRC, /params: sentParams = \{\}, [^}]*\bviewer \} = request/);
+    // The resolved params no longer carry the classic viewer's mark (see report-query.test.js).
+    assert.match(SERVER_SRC, /params: sentParams = \{\}, [^}]*\} = request/);
     assert.equal(SERVER_SRC.match(/\bsentParams\b/g).length, 2);
     assert.match(SERVER_SRC, /const neoBody = \{ \.\.\.contract\.neo\.body, \.\.\.params \};/);
   });

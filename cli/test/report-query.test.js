@@ -1018,7 +1018,7 @@ describe('handleReportQuery — grouped listing (tree: groups, ETP-6417)', () =>
     const contract = { ...STOCK, parameters: STOCK.parameters.map((p) => (p.name === 'dateTo' ? { ...p, required: true } : p)) };
     writeContract('stock-render', contract);
     const now = new Date(2026, 11, 1, 0, 30); // half past midnight: the local day, not the UTC one
-    const resolve = (params, viewer) => resolveRenderParams(artifactsDir, 'stock-render', params, { viewer, now });
+    const resolve = (params) => resolveRenderParams(artifactsDir, 'stock-render', params, { now });
 
     const api = resolve({ orgId: 'O1' });
     assert.equal(isGroupsTreeRender(contract, api), true);
@@ -1026,8 +1026,8 @@ describe('handleReportQuery — grouped listing (tree: groups, ETP-6417)', () =>
     assert.equal(api.compareDate, undefined); // optional: no comparison
     assert.deepEqual(buildRenderGroupsTree(LEAVES, api, contract).rows.map((r) => r.name), ['Alpha', 'Water', 'Beta', 'Water']);
 
-    const classic = { orgId: 'O1', expandedNodeIds: '' };
-    assert.equal(resolve(classic, 'classic'), classic);
+    const classic = resolve({ orgId: 'O1', expandedNodeIds: '', _viewer: 'classic' });
+    assert.deepEqual(classic, { orgId: 'O1', expandedNodeIds: '' }); // the mark is consumed here
     assert.equal(isGroupsTreeRender(contract, classic), false);
   });
 
@@ -1038,14 +1038,14 @@ describe('handleReportQuery — grouped listing (tree: groups, ETP-6417)', () =>
     const now = new Date(2026, 11, 1, 12);
     const today = '2026-12-01';
     const cases = [
-      ['an explicit date is kept', {}, { dateTo: '2026-10-31' }, { dateTo: '2026-10-31', expandedNodeIds: 'all' }],
-      ['the open nodes are kept, only the date is filled', {}, { expandedNodeIds: 'none' }, { expandedNodeIds: 'none', dateTo: today }],
-      ['the visible nodes alone are enough', {}, { visibleNodeIds: 'a,b' }, { visibleNodeIds: 'a,b', dateTo: today }],
-      ['an unknown viewer gets the default', { viewer: 'other' }, {}, { expandedNodeIds: 'all', dateTo: today }],
-      ['the classic viewer drops the nodes it was sent and gets no date', { viewer: 'classic' }, { expandedNodeIds: 'a', visibleNodeIds: 'b' }, { expandedNodeIds: '', visibleNodeIds: '' }],
+      ['an explicit date is kept', { dateTo: '2026-10-31' }, { dateTo: '2026-10-31', expandedNodeIds: 'all' }],
+      ['the open nodes are kept, only the date is filled', { expandedNodeIds: 'none' }, { expandedNodeIds: 'none', dateTo: today }],
+      ['the visible nodes alone are enough', { visibleNodeIds: 'a,b' }, { visibleNodeIds: 'a,b', dateTo: today }],
+      ['an unknown viewer gets the default', { _viewer: 'other' }, { expandedNodeIds: 'all', dateTo: today }],
+      ['the classic viewer drops the nodes it was sent and gets no date', { _viewer: 'classic', expandedNodeIds: 'a', visibleNodeIds: 'b' }, { expandedNodeIds: '', visibleNodeIds: '' }],
     ];
-    for (const [name, opts, sent, expected] of cases) {
-      assert.deepEqual(resolveRenderParams(artifactsDir, 'stock-render-params', sent, { now, ...opts }), expected, name);
+    for (const [name, sent, expected] of cases) {
+      assert.deepEqual(resolveRenderParams(artifactsDir, 'stock-render-params', sent, { now }), expected, name);
     }
     // Not a grouped listing, or no readable contract: the very same object comes back.
     for (const id of ['ledger', 'neo-report', 'broken-contract', 'does-not-exist', '../etc']) {

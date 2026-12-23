@@ -527,8 +527,8 @@ async function renderReport(renderMatch, req, res) {
     sendPrintError(res, e);
     return;
   }
-  const { format = 'html', limit, params: sentParams = {}, locale = 'en_US', dynamicLabels = false, viewer } = request;
-  const params = resolveRenderParams(ARTIFACTS_DIR, reportId, sentParams, { viewer });
+  const { format = 'html', limit, params: sentParams = {}, locale = 'en_US', dynamicLabels = false } = request;
+  const params = resolveRenderParams(ARTIFACTS_DIR, reportId, sentParams);
 
   const denied = await timed(timings, 'org', () => checkRenderOrgAccess(reportId, session, params));
   if (denied) {
