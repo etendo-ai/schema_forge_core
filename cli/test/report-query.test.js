@@ -11,8 +11,9 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { handleReportQuery, buildQueryResponse, runReportSql, isChartTreeRender, isGroupsTree, isGroupsTreeRender, reportAccessId, invalidDateParam, isCalendarDay } from '../src/report-query.js';
+import { handleReportQuery, buildQueryResponse, runReportSql, isChartTreeRender, isGroupsTree, isGroupsTreeRender, reportAccessId, invalidDateParam, isCalendarDay, resolveRenderParams } from '../src/report-query.js';
 import { buildAccountReportTree, ELEMENT_LEVEL_RANK } from '../src/report-grouping.js';
+import { buildRenderGroupsTree } from '../src/report-groups.js';
 import { createAuthCache } from '../src/report-auth.js';
 import { maxPeriodBucketsFor } from '../src/report-periods.js';
 
@@ -1001,6 +1002,23 @@ describe('handleReportQuery — grouped listing (tree: groups, ETP-6417)', () =>
     assert.equal(isGroupsTreeRender(STOCK, { expandedNodeIds: '' }), false); // what the old viewer sends
     assert.equal(isGroupsTreeRender(STOCK, {}), false);
     assert.equal(isGroupsTreeRender({ ...STOCK, tree: undefined }, { expandedNodeIds: 'a' }), false);
+  });
+
+  it('a render that names no nodes prints the whole tree in the groups format, as of today; the classic viewer keeps NEO', () => {
+    const contract = { ...STOCK, parameters: STOCK.parameters.map((p) => (p.name === 'dateTo' ? { ...p, required: true } : p)) };
+    writeContract('stock-render', contract);
+    const now = new Date(2026, 11, 1, 0, 30); // half past midnight: the local day, not the UTC one
+    const resolve = (params, viewer) => resolveRenderParams(artifactsDir, 'stock-render', params, { viewer, now });
+
+    const api = resolve({ orgId: 'O1' });
+    assert.equal(isGroupsTreeRender(contract, api), true);
+    assert.equal(api.dateTo, '2026-12-01');
+    assert.equal(api.compareDate, undefined); // optional: no comparison
+    assert.deepEqual(buildRenderGroupsTree(LEAVES, api, contract).rows.map((r) => r.name), ['Alpha', 'Water', 'Beta', 'Water']);
+
+    const classic = { orgId: 'O1', expandedNodeIds: '' };
+    assert.equal(resolve(classic, 'classic'), classic);
+    assert.equal(isGroupsTreeRender(contract, classic), false);
   });
 
   it('buildQueryResponse leaves every other contract alone', () => {

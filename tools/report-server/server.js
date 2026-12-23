@@ -32,7 +32,7 @@ import { applyPlaceholders } from '../../cli/src/report-sql.js';
 import { filterAndTransformParams } from '../../cli/src/report-filters.js';
 import { hydrateDocumentBranding, resolveCompanyLogoDataUrl } from '../../cli/src/report-branding.js';
 import { resolveReportSession, reportAuthErrorBody, assertReportOrgAccess, assertReportAccess, createAuthCache } from '../../cli/src/report-auth.js';
-import { handleReportQuery, runReportSql, isChartTreeRender, isGroupsTreeRender, reportAccessId, invalidDateParam } from '../../cli/src/report-query.js';
+import { handleReportQuery, runReportSql, isChartTreeRender, isGroupsTreeRender, reportAccessId, invalidDateParam, resolveRenderParams } from '../../cli/src/report-query.js';
 import { buildRenderGroupsTree, groupsTemplateFile } from '../../cli/src/report-groups.js';
 import { xlsxSheetOptionsFor, applyXlsxSheetOptions } from '../../cli/src/xlsx-sheet-options.js';
 import { getSharedPool, withReportClient, closeSharedPool, abortOnClose, getRenderStatementTimeoutMs, ReportTimeoutError } from '../../cli/src/report-db.js';
@@ -158,8 +158,8 @@ async function fetchReportData(reportId, { limit, session, params = {}, locale, 
   const contractPath = join(ARTIFACTS_DIR, reportId, 'report-contract.json');
   const contract = JSON.parse(readFileSync(contractPath, 'utf8'));
 
-  // NEO API path. ETP-6417: the interactive view's grouped export (`tree: 'groups'` + its expanded nodes) reads the
-  // contract's SQL instead, so the dynamic export equals the screen; the old viewer keeps this path untouched.
+  // NEO API path. ETP-6417: a grouped listing (`tree: 'groups'`) reads the contract's SQL instead, so the export equals
+  // the dynamic view; only the classic viewer keeps this path (ETP-6942, `resolveRenderParams`).
   if (contract.neo?.endpoint && !isGroupsTreeRender(contract, params)) {
     const neoUrl = `${ETENDO_URL}${contract.neo.endpoint}`;
     const neoBody = { ...contract.neo.body, ...params };
@@ -497,7 +497,9 @@ async function renderReport(renderMatch, req, res) {
   const reportId = renderMatch[1];
   const body = await readBody(req);
   // `dynamicLabels` (ETP-6618): an interactive view's export names its filters as the panel does (report-filters.js).
-  const { format = 'html', limit, params = {}, locale = 'en_US', dynamicLabels = false } = JSON.parse(body || '{}');
+  // `viewer: 'classic'` (ETP-6942): the classic viewer, which keeps a grouped listing on its NEO source and old templates.
+  const { format = 'html', limit, params: sentParams = {}, locale = 'en_US', dynamicLabels = false, viewer } = JSON.parse(body || '{}');
+  const params = resolveRenderParams(ARTIFACTS_DIR, reportId, sentParams, { viewer });
 
   // ETP-5460: resolve identity from the session cookie BEFORE any report
   // data fetch — a missing/invalid/CSRF-rejected session must reach the SPA

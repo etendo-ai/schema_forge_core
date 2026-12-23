@@ -288,7 +288,20 @@ A contract that declares `tree: 'groups'` and has `sql.query` (`isGroupsTree`) i
 
 ### Render side of the groups tree
 
-`isGroupsTreeRender(contract, params)` is true only when the view sends `expandedNodeIds` or `visibleNodeIds`; then `/render` reads the contract's SQL even for a `source: 'neo'` contract (the classic viewer and every other request keep the NEO path, and `checkRenderOrgAccess` only reads `__ORGID__` for the groups render). `buildRenderGroupsTree(rows, params, contract, locale)` returns the rows on screen (`visibleNodeIds` wins, else the groups open in `expandedNodeIds`, else the whole tree) and puts the whole answer in `meta` (`groupsTotals`, `groupsKpis`, `groupsCompare`, `groupsMeasure`, `groupsGroupBy` / `groupsThenBy`, `groupsHeaders` with the dates in the comparison column headers, `groupsCurrencySymbol`, `groupsItems`). The template set is `groupsTemplateFile(format)`: `template-groups.hbs` (HTML/PDF), `template-groups-excel.hbs`, `template-groups-csv.hbs`, which live in the report's artifact directory.
+**The groups format is the default of `/render` for a `tree: 'groups'` contract (ETP-6942).** Both engines pass the request through `resolveRenderParams(artifactsDir, reportId, params, { viewer })` once, before any check or query, and every later step (org and date checks, SQL, row cap, tree, template choice, printed filters) reads the params it returns:
+
+| Request | What prints |
+|---|---|
+| `expandedNodeIds` or `visibleNodeIds` | those rows, groups format |
+| neither (or blank) | the whole tree, groups format (`expandedNodeIds: 'all'`) |
+| body `viewer: "classic"` | the classic viewer: the report's own source (NEO) and templates, whatever nodes the params name |
+
+- `viewer` is a **top-level** field of the body, next to `format` and `locale`, not a param: it never reaches the NEO handler, `meta.params` or the printed filters. The classic viewer must send it; blank node params do not identify it.
+- A **required** `type: 'date'` parameter left out of a groups render (Stock's `dateTo`) is today on the server's clock, the same day the `noFuture` check reads. The other params may be absent: `groupBy` takes the contract's default, `thenBy` / `compareDate` mean none, `measure` means `both`, and a missing org is still judged by `assertReportOrgAccess`.
+- Any other report gets its params back untouched; the chart tree still needs its nodes (`isChartTreeRender`).
+- **Deploy order:** the frontend that sends `viewer: "classic"` first (an older server ignores the field), then this server. The other way round, the classic viewer prints the groups format until the frontend is updated.
+
+`isGroupsTreeRender(contract, params)` is true when the resolved params carry `expandedNodeIds` or `visibleNodeIds`; then `/render` reads the contract's SQL even for a `source: 'neo'` contract (`checkRenderOrgAccess` only reads `__ORGID__` for the groups render). `buildRenderGroupsTree(rows, params, contract, locale)` returns the rows on screen (`visibleNodeIds` wins, else the groups open in `expandedNodeIds`, else the whole tree) and puts the whole answer in `meta` (`groupsTotals`, `groupsKpis`, `groupsCompare`, `groupsMeasure`, `groupsGroupBy` / `groupsThenBy`, `groupsHeaders` with the dates in the comparison column headers, `groupsCurrencySymbol`, `groupsItems`). The template set is `groupsTemplateFile(format)`: `template-groups.hbs` (HTML/PDF), `template-groups-excel.hbs`, `template-groups-csv.hbs`, which live in the report's artifact directory.
 
 Two row decorators feed the templates so they only choose wording:
 
