@@ -16,6 +16,7 @@
 import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { applyPlaceholders } from './report-sql.js';
+import { hasReservedReportFields } from './printable-request.js';
 import { ALL_EXPANDED_NODES, buildAccountReportTree, buildChartAccountTree, parseExpandedNodeIds, buildPeriodAccountTree, buildPeriodCell, addVariation, accountSignMultiplier, cleanAmount, resultSplit, resultFields, resultMeta, balanceFields, unmappedAccounts, hasResult } from './report-grouping.js';
 import { buildGroupsQueryAnswer } from './report-groups.js';
 import { assertNoPeriodsToken, buildPeriodValues, comparedPeriodsFor, substitutePeriods, hasPeriods, hullParams, SCREEN_MAX_BUCKETS } from './report-periods.js';
@@ -323,6 +324,7 @@ export function resolveRenderParams(artifactsDir, reportId, params, { viewer, no
 
 /** Params, limit and split mode from the request body, or the 400 answer. */
 function parseQueryRequest(rawBody, contract) {
+  if (hasReservedReportFields(rawBody)) return { error: errorResult(400, 'INVALID_BODY') };
   // JSON `null`, a number or a string is valid JSON but no request object: read it as `{}`.
   const body = rawBody && typeof rawBody === 'object' ? rawBody : {};
   const params = body.params && typeof body.params === 'object' ? body.params : {};

@@ -13,6 +13,9 @@ WORKDIR /app
 COPY tools/report-server/server.js ./tools/report-server/server.js
 COPY artifacts/ ./artifacts/
 COPY templates/ ./templates/
+# The assembled context contains only the alias-free printable modules and
+# dictionaries selected by assemble-report-server-context.sh.
+COPY tools/app-shell/src/ ./tools/app-shell/src/
 # The whole directory, not a per-file list. server.js imports 6 modules from
 # cli/src at load time (report-descriptor, report-i18n, report-grouping,
 # report-sql, report-filters, report-branding) and the list went stale twice in

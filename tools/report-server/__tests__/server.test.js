@@ -536,7 +536,8 @@ describe('report i18n', () => {
     });
 
     it('reads the locale the frontend already sends on render', () => {
-      assert.match(SERVER_SRC, /locale = 'en_US'(, [^}]*)? \} = JSON\.parse\(body/);
+      assert.match(SERVER_SRC, /request = await prepareReportRender\(req, reportId/);
+      assert.match(SERVER_SRC, /locale = 'en_US'(, [^}]*)? \} = request/);
     });
 
     it('has no hardcoded en_US lookups left', () => {
@@ -668,7 +669,7 @@ describe('server.js — groups tree render wiring (ETP-6417)', () => {
     assert.ok(resolved > 0 && resolved < SERVER_SRC.indexOf('() => checkRenderOrgAccess(reportId, session, params)'));
     assert.equal(SERVER_SRC.match(/resolveRenderParams\(/g).length, 1);
     // `viewer` is read next to `params`, and past that call only the resolved params travel, to NEO too.
-    assert.match(SERVER_SRC, /params: sentParams = \{\}, [^}]*\bviewer \} = JSON\.parse/);
+    assert.match(SERVER_SRC, /params: sentParams = \{\}, [^}]*\bviewer \} = request/);
     assert.equal(SERVER_SRC.match(/\bsentParams\b/g).length, 2);
     assert.match(SERVER_SRC, /const neoBody = \{ \.\.\.contract\.neo\.body, \.\.\.params \};/);
   });

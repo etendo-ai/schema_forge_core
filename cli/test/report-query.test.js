@@ -241,6 +241,16 @@ describe('handleReportQuery — shared pool (ETP-6146)', () => {
 });
 
 describe('handleReportQuery — access', () => {
+  it('rejects renderer definitions and identity overrides without opening a report query', async () => {
+    for (const body of [{ template: 'fixture' }, { params: { userId: 'U2' } }, { params: { extras: { helpers: 'fixture' } } }]) {
+      const pool = fakePool();
+      const res = await call('profit-loss', { body, pool });
+      assert.equal(res.status, 400);
+      assert.equal(res.body.code, 'INVALID_BODY');
+      assert.equal(pool.queries.length, 0);
+    }
+  });
+
   it('401 without a session, and never opens a pool', async () => {
     let created = false;
     const res = await handleReportQuery(

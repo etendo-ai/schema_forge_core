@@ -3,6 +3,7 @@
  *
  * Handles:
  *   GET  /api/reports                       — list available reports
+ *   POST /api/reports/printables          — authorized documents and list exports
  *   POST /api/reports/:id/query             — report data as JSON (interactive view, ETP-6080)
  *   POST /api/reports/:id/render            — render via jsreport (HTML/PDF/XLSX)
  *   GET  /api/report-selectors/:type        — selector search (BP, Product, Org…)
@@ -10,7 +11,9 @@
  *
  * Config via environment variables:
  *   PORT            HTTP port (default 3001)
- *   JSREPORT_URL    jsreport base URL (default http://localhost:5488)
+ *   JSREPORT_URL       Private renderer origin (required for exports)
+ *   JSREPORT_USERNAME  Renderer service account
+ *   JSREPORT_PASSWORD  Renderer service credential
  *   ETENDO_URL      Etendo Tomcat base URL for NEO calls (default http://localhost:8080/etendo)
  *   BBDD_HOST       PostgreSQL host
  *   BBDD_PORT       PostgreSQL port (default 5432)
@@ -25,6 +28,9 @@ import { createRequire } from 'node:module';
 import { resolve, join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { registerReportHelpers, computeDocumentQrDataUrl, buildJsreportHelpersString } from '../../cli/src/report-html-helpers.js';
+import { ReportRendererError, renderPrivateReport } from '../../cli/src/jsreport-client.js';
+import { handlePrintable, sendPrintError } from '../../cli/src/report-printables.js';
+import { prepareReportRender, paginateDocuments } from '../../cli/src/report-documents.js';
 import { listReportDescriptors } from '../../cli/src/report-descriptor.js';
 import { pickLabel, pickUiStrings, buildContractLabels } from '../../cli/src/report-i18n.js';
 import { resolveGrouping, buildNestedGroups, buildRenderAccountTree, buildRenderChartTree, buildRenderJournal, buildRenderLedger, buildRenderTaxes } from '../../cli/src/report-grouping.js';
@@ -54,7 +60,6 @@ const UTF8_BOM = Buffer.from([0xef, 0xbb, 0xbf]);
 function withCsvBom(format, body) {
   return format === 'csv' ? Buffer.concat([UTF8_BOM, body]) : body;
 }
-const JSREPORT_URL = process.env.JSREPORT_URL || 'http://localhost:5488';
 const ETENDO_URL = process.env.ETENDO_URL || 'http://localhost:8080/etendo';
 
 /** ETP-6601: `/query` and `/render` share it; the selectors still ask Etendo every time. */
@@ -62,6 +67,7 @@ const authCache = createAuthCache();
 
 const ARTIFACTS_DIR = resolve(__dirname, '../../artifacts');
 const ROOT = resolve(ARTIFACTS_DIR, '..');
+const loadTemplates = () => import('../../templates/reports/printables.js');
 const REPORT_PARTIALS_DIR = resolve(ROOT, 'templates', 'reports');
 
 // `{{> document-branding}}` string-replace expansion (ETP-4998 / ETP-5013
@@ -465,6 +471,7 @@ async function queryReport(queryMatch, req, res) {
 /** ETP-6239: a bad `periods` value is the caller's (400 + code), not a server failure. */
 async function respondRenderError(res, e) {
   if (e?.name === 'ReportPeriodsError') await json(res, e.status, { error: e.message, code: e.code });
+  else if (e instanceof ReportRendererError) await json(res, 502, { error: 'REPORT_RENDER_FAILED', code: 'REPORT_RENDER_FAILED' });
   else if (e instanceof ReportTimeoutError) await json(res, 504, { error: 'REPORT_TIMEOUT', code: 'REPORT_TIMEOUT' });
   else if (e?.name === 'ReportUpstreamError') {
     // ETP-6661: NEO's 4xx refusal keeps its status and body; 401/5xx become 502.
@@ -495,12 +502,6 @@ async function finalizeRenderedBody(format, body, contract, templateFile) {
 
 async function renderReport(renderMatch, req, res) {
   const reportId = renderMatch[1];
-  const body = await readBody(req);
-  // `dynamicLabels` (ETP-6618): an interactive view's export names its filters as the panel does (report-filters.js).
-  // `viewer: 'classic'` (ETP-6942): the classic viewer, which keeps a grouped listing on its NEO source and old templates.
-  const { format = 'html', limit, params: sentParams = {}, locale = 'en_US', dynamicLabels = false, viewer } = JSON.parse(body || '{}');
-  const params = resolveRenderParams(ARTIFACTS_DIR, reportId, sentParams, { viewer });
-
   // ETP-5460: resolve identity from the session cookie BEFORE any report
   // data fetch — a missing/invalid/CSRF-rejected session must reach the SPA
   // with the exact status resolveReportSession decided (401/403/502), never
@@ -518,6 +519,16 @@ async function renderReport(renderMatch, req, res) {
     return;
   }
   addTiming(timings, 'auth', authStart);
+
+  let request;
+  try {
+    request = await prepareReportRender(req, reportId, { session, artifactsDir: ARTIFACTS_DIR, etendoBase: ETENDO_URL });
+  } catch (e) {
+    sendPrintError(res, e);
+    return;
+  }
+  const { format = 'html', limit, params: sentParams = {}, locale = 'en_US', dynamicLabels = false, viewer } = request;
+  const params = resolveRenderParams(ARTIFACTS_DIR, reportId, sentParams, { viewer });
 
   const denied = await timed(timings, 'org', () => checkRenderOrgAccess(reportId, session, params));
   if (denied) {
@@ -638,19 +649,12 @@ async function renderReport(renderMatch, req, res) {
       };
     }
 
-    const jsRes = await fetch(`${JSREPORT_URL}/api/report`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
+    await paginateDocuments(payload, request.documentIds, {
+      loadTemplates,
+      fetchDocument: documentId => fetchReportData(reportId, { session, params: { documentId }, locale, format }),
+      computeQr: header => computeDocumentQrDataUrl(header, { qrcode: _require('qrcode') }),
     });
-
-    if (!jsRes.ok) {
-      const text = await jsRes.text();
-      throw new Error(`jsreport ${jsRes.status}: ${text.slice(0, 200)}`);
-    }
-
-    const contentType = jsRes.headers.get('content-type') || 'text/html';
-    const body = Buffer.from(await jsRes.arrayBuffer());
+    const { contentType, body } = await renderPrivateReport(payload);
     // ETP-6711: an Excel whose template opts in (contract.xlsxSheet) gets a frozen header row and an autofilter.
     const xlsxTemplateFile = xlsxTemplateName(perFormatTemplatePath, templatePath, perFormatTemplateFile);
     const buffer = await finalizeRenderedBody(format, body, contract, xlsxTemplateFile);
@@ -669,6 +673,15 @@ async function handleRequest(req, res) {
   const url = new URL(req.url, `http://localhost`);
   const path = url.pathname;
   const method = req.method;
+
+  if (path === '/api/reports/printables') {
+    await handlePrintable(req, res, {
+      etendoBase: ETENDO_URL, artifactsDir: ARTIFACTS_DIR,
+      getSeparators: getReportCurrencySeparators,
+      loadTemplates,
+    });
+    return;
+  }
 
   // CORS for same-origin calls from the SPA
   res.setHeader('Access-Control-Allow-Origin', '*');
@@ -730,7 +743,6 @@ const server = http.createServer(async (req, res) => {
 
 server.listen(PORT, () => {
   console.log(`[report-server] Listening on :${PORT}`);
-  console.log(`[report-server] JSREPORT_URL=${JSREPORT_URL}`);
   console.log(`[report-server] ETENDO_URL=${ETENDO_URL}`);
   console.log(`[report-server] ARTIFACTS_DIR=${ARTIFACTS_DIR}`);
 });
