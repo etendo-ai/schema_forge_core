@@ -29,6 +29,7 @@ import {
   resolveReportSession,
   reportAuthErrorBody,
   assertReportOrgAccess,
+  createAuthCache,
 } from '../src/report-auth.js';
 
 const SESSION_COOKIE = '__Host-go_session=abc123';
@@ -572,5 +573,147 @@ describe('assertSelectorAccess (ETP-6786)', () => {
   it('fails closed with 502 when the check cannot be answered', async () => {
     await rejects(check('org', neo({}, { ok: false, status: 500 })), 502, 'REPORT_ACCESS_UNAVAILABLE');
     await rejects(check('org', async () => { throw new Error('down'); }), 502, 'REPORT_ACCESS_UNAVAILABLE');
+  });
+
+  it('never shares a cached report access answer across roles, and never reads the cache itself', async () => {
+    const COOKIE_A = '__Host-go_session=role-a';
+    const COOKIE_B = '__Host-go_session=role-b';
+    let answerA = { governed: ['profit-loss'], reportAccess: { 'profit-loss': 'full' }, selectors: ['org'] };
+    let down = false;
+    const calls = [];
+    const fetchImpl = async (url, init) => {
+      calls.push(init.headers.Cookie);
+      if (down) throw new Error('down');
+      const data = init.headers.Cookie === COOKIE_A ? answerA : { governed: ['profit-loss'], reportAccess: {}, selectors: [] };
+      return { ok: true, json: async () => ({ result: JSON.stringify(data) }) };
+    };
+    const authCache = createAuthCache();
+    const deps = { etendoBase: 'http://e', fetchImpl, authCache };
+    const selector = (cookie) => assertSelectorAccess({ forwardHeaders: { Cookie: cookie } }, 'org', deps);
+    await assertReportAccess({ forwardHeaders: { Cookie: COOKIE_A } }, 'profit-loss', deps);
+
+    await rejects(selector(COOKIE_B), 403, 'SELECTOR_ACCESS_DENIED');
+    assert.deepEqual(calls, [COOKIE_A, COOKIE_B]);
+    answerA = { governed: ['profit-loss'], reportAccess: {}, selectors: [] };
+    await rejects(selector(COOKIE_A), 403, 'SELECTOR_ACCESS_DENIED');
+    answerA = { governed: ['profit-loss'], reportAccess: {} };
+    await rejects(selector(COOKIE_A), 403, 'SELECTOR_ACCESS_DENIED');
+    down = true;
+    await rejects(selector(COOKIE_A), 502, 'REPORT_ACCESS_UNAVAILABLE');
+  });
+});
+
+describe('createAuthCache — session and access answers remembered for 30 s (ETP-6601)', () => {
+  const HEADERS = { cookie: SESSION_COOKIE, 'x-go-csrf': 'csrf-good' };
+  const ACCESS = { governed: ['profit-loss', 'report-general-ledger'], reportAccess: { 'profit-loss': 'full' } };
+  const accessResponse = (data = ACCESS) => ({ ok: true, status: 200, json: async () => ({ result: JSON.stringify(data) }) });
+
+  /** A cache with a clock the test moves, and the two calls as the engines make them. */
+  function setup(respond) {
+    let now = 1_000_000;
+    const fetchImpl = fetchSpy(respond || ((url) => (url.endsWith('/myreportaccess') ? accessResponse() : sessionResponse())));
+    const authCache = createAuthCache({ now: () => now });
+    const deps = { etendoBase: ETENDO_BASE, fetchImpl, authCache };
+    return {
+      fetchImpl,
+      authCache,
+      tick: (ms) => { now += ms; },
+      session: (headers = HEADERS, method = 'POST') => resolveReportSession(headers, { method, ...deps }),
+      access: (reportId, forwardHeaders = { Cookie: SESSION_COOKIE }) => assertReportAccess({ forwardHeaders }, reportId, deps),
+    };
+  }
+
+  it('a second request within 30 s calls Etendo zero times and answers the same', async () => {
+    const t = setup();
+    const first = await t.session();
+    await t.access('profit-loss');
+    t.tick(29_999);
+    assert.deepEqual(await t.session(), first);
+    await t.access('profit-loss');
+    assert.equal(t.fetchImpl.calls.length, 2);
+  });
+
+  it('calls again after 30 s even when used in between', async () => {
+    const t = setup();
+    await t.session();
+    t.tick(20_000);
+    await t.session();
+    t.tick(10_000);
+    await t.session();
+    assert.equal(t.fetchImpl.calls.length, 2);
+  });
+
+  it('a cached session still rejects a missing or wrong CSRF token with 403', async () => {
+    const t = setup();
+    await t.session();
+    for (const headers of [{ cookie: SESSION_COOKIE }, { ...HEADERS, 'x-go-csrf': 'csrf-bad' }]) {
+      await assert.rejects(t.session(headers), (e) => e.status === 403 && e.code === 'CSRF_REJECTED');
+    }
+    assert.equal(t.fetchImpl.calls.length, 1);
+  });
+
+  it('a cached access answer still refuses another governed report', async () => {
+    const t = setup();
+    await t.access('profit-loss');
+    await assert.rejects(t.access('report-general-ledger'), (e) => e.status === 403 && e.code === 'REPORT_ACCESS_DENIED');
+    assert.equal(t.fetchImpl.calls.length, 1);
+  });
+
+  it('another cookie never reads the cached entry', async () => {
+    const t = setup((url, init) => sessionResponse({ environment: { clientId: init.headers.Cookie, roleId: 'R1' } }));
+    assert.equal((await t.session()).clientId, SESSION_COOKIE);
+    const other = '__Host-go_session=other';
+    assert.equal((await t.session({ ...HEADERS, cookie: other })).clientId, other);
+  });
+
+  it('another Origin asks NEO again: it may refuse that one', async () => {
+    const t = setup();
+    await t.access('profit-loss', { Cookie: SESSION_COOKIE, Origin: 'https://app.test' });
+    await t.access('profit-loss', { Cookie: SESSION_COOKIE, Origin: 'https://evil.test' });
+    assert.equal(t.fetchImpl.calls.length, 2);
+  });
+
+  it('a refused, failed or incomplete answer is not cached', async () => {
+    const answers = [
+      sessionResponse({ ok: false, status: 401 }),
+      sessionResponse({ ok: false, status: 502 }),
+      sessionResponse({ json: false }),
+      sessionResponse({ environment: {} }),
+      null, // network error
+    ];
+    const t = setup(() => {
+      const next = answers.shift();
+      if (next === null) throw new Error('ECONNREFUSED');
+      return next || sessionResponse();
+    });
+    for (const status of [401, 502, 502, 401, 502]) {
+      await assert.rejects(t.session(), (e) => e.status === status);
+    }
+    assert.equal((await t.session()).clientId, 'C1');
+    assert.equal(t.fetchImpl.calls.length, 6);
+  });
+
+  it('an access answer that failed or has no governed list is not cached', async () => {
+    const answers = [accessResponse({ reportAccess: {} }), { ok: false, status: 500 }, accessResponse()];
+    const t = setup(() => answers.shift());
+    await t.access('profit-loss');
+    await assert.rejects(t.access('profit-loss'), (e) => e.status === 502);
+    await t.access('profit-loss');
+    assert.equal(answers.length, 0);
+  });
+
+  it('drops the oldest entry past max', () => {
+    const cache = createAuthCache({ max: 2 });
+    ['a', 'b', 'c'].forEach((key) => cache.set('session', key, { key }));
+    assert.equal(cache.get('session', 'a'), undefined);
+    assert.deepEqual(cache.get('session', 'b'), { key: 'b' });
+    assert.deepEqual(cache.get('session', 'c'), { key: 'c' });
+    assert.equal(cache.get('access', 'c'), undefined);
+  });
+
+  it('without authCache every request calls Etendo', async () => {
+    const fetchImpl = fetchSpy(sessionResponse());
+    for (let i = 0; i < 2; i++) await resolveReportSession(HEADERS, { method: 'POST', etendoBase: ETENDO_BASE, fetchImpl });
+    assert.equal(fetchImpl.calls.length, 2);
   });
 });

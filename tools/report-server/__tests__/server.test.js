@@ -536,7 +536,8 @@ describe('report i18n', () => {
     });
 
     it('reads the locale the frontend already sends on render', () => {
-      assert.match(SERVER_SRC, /locale = 'en_US'(, [^}]*)? \} = JSON\.parse\(body/);
+      assert.match(SERVER_SRC, /request = await prepareReportRender\(req, reportId/);
+      assert.match(SERVER_SRC, /locale = 'en_US'(, [^}]*)? \} = request/);
     });
 
     it('has no hardcoded en_US lookups left', () => {
@@ -568,8 +569,8 @@ describe('report i18n', () => {
 
     it('checks the role may open the report before the org check on /render (ETP-6080)', () => {
       // ETP-6417: the id checked is the contract's `accessReportId` when it declares one, else the requested id.
-      const access = SERVER_SRC.indexOf('await assertReportAccess(session, reportAccessId(ARTIFACTS_DIR, reportId), { etendoBase: ETENDO_URL })');
-      const org = SERVER_SRC.indexOf('await checkRenderOrgAccess(reportId, session, params)');
+      const access = SERVER_SRC.indexOf('await assertReportAccess(session, reportAccessId(ARTIFACTS_DIR, reportId), { etendoBase: ETENDO_URL, authCache })');
+      const org = SERVER_SRC.indexOf('() => checkRenderOrgAccess(reportId, session, params)');
       assert.ok(access > 0 && access < org, 'assertReportAccess must run before the org check on /render');
     });
 
@@ -627,7 +628,7 @@ describe('server.js — period columns wiring (ETP-6239)', () => {
   });
 
   it('answers a ReportPeriodsError as its own status and code, not 500', () => {
-    assert.match(SERVER_SRC, /e\?\.name === 'ReportPeriodsError'\) json\(res, e\.status, \{ error: e\.message, code: e\.code \}\)/);
+    assert.match(SERVER_SRC, /e\?\.name === 'ReportPeriodsError'\) await json\(res, e\.status, \{ error: e\.message, code: e\.code \}\)/);
   });
 });
 
@@ -661,6 +662,16 @@ describe('server.js — groups tree render wiring (ETP-6417)', () => {
     assert.ok(groups < SERVER_SRC.indexOf('contract.sql?.operandsQuery !== undefined && Array.isArray(rows)'));
     assert.match(SERVER_SRC, /buildRenderGroupsTree\(rows, params, contract, locale\)/);
     assert.match(SERVER_SRC, /chartMeta: groups\.meta/);
+  });
+
+  it('resolves the params once, before the org check, and only the resolved ones travel, to NEO too (ETP-6942)', () => {
+    const resolved = SERVER_SRC.indexOf('const params = resolveRenderParams(ARTIFACTS_DIR, reportId, sentParams)');
+    assert.ok(resolved > 0 && resolved < SERVER_SRC.indexOf('() => checkRenderOrgAccess(reportId, session, params)'));
+    assert.equal(SERVER_SRC.match(/resolveRenderParams\(/g).length, 1);
+    // The resolved params no longer carry the classic viewer's mark (see report-query.test.js).
+    assert.match(SERVER_SRC, /params: sentParams = \{\}, [^}]*\} = request/);
+    assert.equal(SERVER_SRC.match(/\bsentParams\b/g).length, 2);
+    assert.match(SERVER_SRC, /const neoBody = \{ \.\.\.contract\.neo\.body, \.\.\.params \};/);
   });
 
   it('prints through its own template set', () => {

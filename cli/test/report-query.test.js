@@ -11,8 +11,10 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { handleReportQuery, buildQueryResponse, runReportSql, isChartTreeRender, isGroupsTree, isGroupsTreeRender, reportAccessId, invalidDateParam, isCalendarDay } from '../src/report-query.js';
+import { handleReportQuery, buildQueryResponse, runReportSql, isChartTreeRender, isGroupsTree, isGroupsTreeRender, reportAccessId, invalidDateParam, isCalendarDay, resolveRenderParams } from '../src/report-query.js';
 import { buildAccountReportTree, ELEMENT_LEVEL_RANK } from '../src/report-grouping.js';
+import { buildRenderGroupsTree } from '../src/report-groups.js';
+import { createAuthCache } from '../src/report-auth.js';
 import { maxPeriodBucketsFor } from '../src/report-periods.js';
 
 const COOKIE = '__Host-go_session=abc';
@@ -137,6 +139,30 @@ describe('handleReportQuery — session and access in parallel (ETP-6146)', () =
   });
 });
 
+describe('handleReportQuery — authCache (ETP-6601)', () => {
+  it('a second query skips both Tomcat calls, yet checks CSRF and the organization again', async () => {
+    let calls = 0;
+    const answer = sessionFetch();
+    const fetchImpl = (url) => { calls += 1; return answer(url); };
+    const authCache = createAuthCache();
+    const query = (headers = {}) => {
+      const pool = fakePool();
+      return handleReportQuery(
+        { reportId: 'profit-loss', headers: { cookie: COOKIE, 'x-go-csrf': CSRF, ...headers }, method: 'POST', body: { params: { orgId: 'O1' } } },
+        { artifactsDir, etendoBase: 'x', createPool: () => pool, fetchImpl, authCache },
+      ).then((res) => ({ ...res, pool }));
+    };
+    assert.equal((await query()).status, 200);
+    const second = await query();
+    assert.equal(second.status, 200);
+    assert.equal(calls, 2);
+    assert.ok(second.pool.queries[0].includes('FROM ad_org WHERE'), 'the org check still reads the DB');
+    const forged = await query({ 'x-go-csrf': 'wrong' });
+    assert.equal(forged.body.code, 'CSRF_REJECTED');
+    assert.deepEqual(forged.pool.queries, []);
+  });
+});
+
 describe('handleReportQuery — shared pool (ETP-6146)', () => {
   const sharedPool = (queryImpl) => {
     const client = { processID: 7, released: [], query: queryImpl, release: (a) => client.released.push(a) };
@@ -152,6 +178,41 @@ describe('handleReportQuery — shared pool (ETP-6146)', () => {
     const res = await run(pool);
     assert.equal(res.status, 200);
     assert.deepEqual(pool.client.released, [undefined]);
+  });
+
+  describe('timings (ETP-6601)', () => {
+    const slow = (ms, value) => new Promise((resolve) => setTimeout(() => resolve(value), ms));
+    const timedRun = (timings, over = {}) => handleReportQuery(
+      { reportId: 'profit-loss', headers: { cookie: COOKIE, 'x-go-csrf': CSRF }, method: 'POST', body: { params: { orgId: 'O1' } }, ...over },
+      {
+        artifactsDir,
+        etendoBase: 'x',
+        pool: { connect: () => slow(30, sharedPool((sql) => slow(sql.includes('ad_org') ? 20 : 40, { rows: [node('root')] })).client) },
+        fetchImpl: async (url) => slow(10, await sessionFetch()(url)),
+        ...(timings ? { timings } : {}),
+      },
+    );
+
+    it('fills timings for auth, wait, org, sql and serialize on a shared-pool query', async () => {
+      const timings = {};
+      const res = await timedRun(timings);
+      assert.equal(res.status, 200);
+      assert.deepEqual(Object.keys(res), ['status', 'body']);
+      assert.deepEqual(Object.keys(timings), ['auth', 'wait', 'org', 'sql', 'serialize']);
+      // Each mark holds its own stretch only (1 ms of timer slack).
+      assert.ok(timings.auth >= 9 && timings.wait >= 29 && timings.org >= 19 && timings.sql >= 39, JSON.stringify(timings));
+    });
+
+    it('a refused session fills auth only', async () => {
+      const timings = {};
+      const res = await timedRun(timings, { headers: { cookie: COOKIE } });
+      assert.equal(res.body.code, 'CSRF_REJECTED');
+      assert.deepEqual(Object.keys(timings), ['auth']);
+    });
+
+    it('works without timings', async () => {
+      assert.equal((await timedRun()).status, 200);
+    });
   });
 
   it('a statement timeout answers 504 REPORT_TIMEOUT', async () => {
@@ -180,6 +241,16 @@ describe('handleReportQuery — shared pool (ETP-6146)', () => {
 });
 
 describe('handleReportQuery — access', () => {
+  it('rejects renderer definitions and identity overrides without opening a report query', async () => {
+    for (const body of [{ template: 'fixture' }, { params: { userId: 'U2' } }, { params: { extras: { helpers: 'fixture' } } }]) {
+      const pool = fakePool();
+      const res = await call('profit-loss', { body, pool });
+      assert.equal(res.status, 400);
+      assert.equal(res.body.code, 'INVALID_BODY');
+      assert.equal(pool.queries.length, 0);
+    }
+  });
+
   it('401 without a session, and never opens a pool', async () => {
     let created = false;
     const res = await handleReportQuery(
@@ -941,6 +1012,47 @@ describe('handleReportQuery — grouped listing (tree: groups, ETP-6417)', () =>
     assert.equal(isGroupsTreeRender(STOCK, { expandedNodeIds: '' }), false); // what the old viewer sends
     assert.equal(isGroupsTreeRender(STOCK, {}), false);
     assert.equal(isGroupsTreeRender({ ...STOCK, tree: undefined }, { expandedNodeIds: 'a' }), false);
+  });
+
+  it('a render that names no nodes prints the whole tree in the groups format, as of today; the classic viewer keeps NEO', () => {
+    const contract = { ...STOCK, parameters: STOCK.parameters.map((p) => (p.name === 'dateTo' ? { ...p, required: true } : p)) };
+    writeContract('stock-render', contract);
+    const now = new Date(2026, 11, 1, 0, 30); // half past midnight: the local day, not the UTC one
+    const resolve = (params) => resolveRenderParams(artifactsDir, 'stock-render', params, { now });
+
+    const api = resolve({ orgId: 'O1' });
+    assert.equal(isGroupsTreeRender(contract, api), true);
+    assert.equal(api.dateTo, '2026-12-01');
+    assert.equal(api.compareDate, undefined); // optional: no comparison
+    assert.deepEqual(buildRenderGroupsTree(LEAVES, api, contract).rows.map((r) => r.name), ['Alpha', 'Water', 'Beta', 'Water']);
+
+    const classic = resolve({ orgId: 'O1', expandedNodeIds: '', _viewer: 'classic' });
+    assert.deepEqual(classic, { orgId: 'O1', expandedNodeIds: '' }); // the mark is consumed here
+    assert.equal(isGroupsTreeRender(contract, classic), false);
+  });
+
+  it('resolveRenderParams fills only what a groups render lacks, and touches no other request', () => {
+    writeContract('stock-render-params', { ...STOCK, parameters: STOCK.parameters.map((p) => (p.name === 'dateTo' ? { ...p, required: true } : p)) });
+    mkdirSync(join(artifactsDir, 'broken-contract'), { recursive: true });
+    writeFileSync(join(artifactsDir, 'broken-contract', 'report-contract.json'), '{ not json');
+    const now = new Date(2026, 11, 1, 12);
+    const today = '2026-12-01';
+    const cases = [
+      ['an explicit date is kept', { dateTo: '2026-10-31' }, { dateTo: '2026-10-31', expandedNodeIds: 'all' }],
+      ['the open nodes are kept, only the date is filled', { expandedNodeIds: 'none' }, { expandedNodeIds: 'none', dateTo: today }],
+      ['the visible nodes alone are enough', { visibleNodeIds: 'a,b' }, { visibleNodeIds: 'a,b', dateTo: today }],
+      ['an unknown viewer gets the default', { _viewer: 'other' }, { expandedNodeIds: 'all', dateTo: today }],
+      ['the classic viewer drops the nodes it was sent and gets no date', { _viewer: 'classic', expandedNodeIds: 'a', visibleNodeIds: 'b' }, { expandedNodeIds: '', visibleNodeIds: '' }],
+    ];
+    for (const [name, sent, expected] of cases) {
+      assert.deepEqual(resolveRenderParams(artifactsDir, 'stock-render-params', sent, { now }), expected, name);
+    }
+    // Not a grouped listing, or no readable contract: the very same object comes back.
+    for (const id of ['ledger', 'neo-report', 'broken-contract', 'does-not-exist', '../etc']) {
+      const sent = { orgId: 'O1' };
+      assert.equal(resolveRenderParams(artifactsDir, id, sent, { now }), sent, id);
+      assert.deepEqual(sent, { orgId: 'O1' }, id);
+    }
   });
 
   it('buildQueryResponse leaves every other contract alone', () => {

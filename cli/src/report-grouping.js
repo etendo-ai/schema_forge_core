@@ -834,6 +834,8 @@ export function selectPeriodMode(rows, mode) {
 
 /** The `expandedNodeIds` value for "no row open": the interactive view sends it when everything is collapsed. */
 export const NO_EXPANDED_NODES = 'none';
+/** The `expandedNodeIds` value for "every group open", read by the grouped listing only (`buildRenderGroupsTree`, ETP-6942). */
+export const ALL_EXPANDED_NODES = 'all';
 
 /**
  * `expandedNodeIds` arrives as a comma-joined string. Absent or blank = not sent (the level cutoff

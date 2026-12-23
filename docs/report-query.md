@@ -1,8 +1,88 @@
-# Report query route and access checks (ETP-6080)
+# Report queries, rendering and access checks
 
-`POST /api/reports/:id/query` returns a report's data as JSON, for the interactive report view. The handler is `handleReportQuery` in `cli/src/report-query.js`. Both engines call it, so the session, the access checks and the response shape cannot drift between dev and production: `tools/report-server/server.js` (production) and the functional repo's Vite plugin `vite-plugins/report-api.js` (`make dev`).
+The production server (`tools/report-server/server.js`) and the functional application's Vite plugin (`vite-plugins/report-api.js`)
+share the request validators and access checks in `cli/src`. Choose the route by the data or file the caller needs.
 
-## Request and answer
+## Printables and private rendering (ETP-6775)
+
+| Route | Purpose | Source |
+|---|---|---|
+| `POST /api/reports/printables` | Document previews, printing, downloads, email PDFs, list exports, design samples and Model 349 drafts | `cli/src/report-printables.js` and the functional application's trusted `templates/reports/printables.js` |
+| `POST /api/reports/:id/render` | Existing report contracts, including `print-*` document reports | Installed artifacts, with document checks in `cli/src/report-documents.js` |
+| `POST /api/reports/:id/query` | Interactive report data as JSON | `cli/src/report-query.js` |
+
+### Printable request
+
+Send `application/json` with the `__Host-go_session` cookie and matching `X-Go-CSRF`. The handler resolves the session through
+`/sws/go/session` on every request. It requires a client, role and active organization in the role's list (or organization `0`).
+NEO enforces record visibility within the tenant. The client cannot choose an identity, template, helpers, recipe, browser options or
+renderer URL. The server returns the file directly with `Cache-Control: private, no-store` and restricts HTML to inline styles and data images.
+
+For example, this body requests one PDF containing two orders, each starting on a new page.
+
+```json
+{"kind":"document","format":"pdf","locale":"es_ES","spec":"sales-order","recordIds":["A1","B2"],"showExchangeRate":true}
+```
+
+`kind`, `format` and `locale` are required. Use `en_US`, `es_ES` or `es_AR`. The streamed request body is limited to 16 MiB.
+`cli/src/printable-request.js` rejects extra fields and enforces these bounds.
+
+| `kind` | Formats | Additional fields and checks |
+|---|---|---|
+| `document` | `html`, `pdf` | `spec` and `recordIds` (1–100 IDs, each 1–32 ASCII letters or digits). For each ID, NEO `GET /sws/neo/printable-data/{spec}/{id}` checks the role, organization and exact tab and builds the data. All records must pass before rendering. |
+| `listing` | `html`, `pdf`, `xlsx`, `csv` | Window `spec`, `columns[{key,label,type}]`, `rows` and `meta:{title,filters:[{label,value}]}`. NEO must grant the window and expose the artifact's primary entity. Cells are supplied display values and never trigger record lookups. |
+| `document-preview`, `listing-preview` | `html` | Server-owned sample data and optional design settings. No record IDs or rows. |
+| `model-349` | `pdf` | `spec:"fiscal-models"`, `meta:{year,period,contact,phone}` and at most 10,000 editable `rows[{key,name,nif,base}]`. Year has four digits and period has 1–4 uppercase letters or digits. NEO `fiscal349/operators` supplies the organization's name and tax ID. This prints a draft without filing it. |
+
+- Supported documents are `sales-invoice`, `sales-order`, `purchase-order`, `sales-quotation`, `goods-shipment`, `return-material-receipt` and `return-to-vendor-shipment`. Only orders and quotations accept the optional `showExchangeRate:true`. NEO resolves the rate.
+- Listings accept 1–256 unique columns, up to 10,000 rows, 500,000 cells (rows × columns) and 100 filters. Rows may contain only declared keys. Cells and filter values are null, booleans, finite numbers or strings up to 16,384 characters. Column types are `string`, `date`, `amount`, `boolean`, `number`, `quantity`, `price`, `decimal` and `integer`.
+- Optional `settings` for documents, listings and samples accept `variant` (classic, compact, modern), `font` (sans, serif, mono), `fontSize` (small, normal, large), `rowStripes` and `showLogo` (on, off), `color` (`#RRGGBB`) and `footerText` (up to 500 characters). Movement documents keep their own design.
+
+Malformed input returns `400 INVALID_PRINT_REQUEST`. Requests exceeding the body, batch or table size limits return `413 PRINT_REQUEST_TOO_LARGE`.
+Session and CSRF errors follow the table below. A refused record returns `403 PRINT_ACCESS_DENIED`, including a missing record.
+An unavailable upstream returns `502 PRINT_DATA_UNAVAILABLE` or `502 REPORT_RENDER_FAILED`. The endpoint never uploads attachments.
+
+### Existing render and query contracts
+
+`/render` accepts up to 16 MiB of JSON with `format` (html, preview, pdf, xlsx or csv), `params`, `locale`, `limit` and
+`dynamicLabels`. Report-specific filters still apply. The server rejects reserved renderer and identity fields in `params` and in
+the `/query` body, including nested fields. In production, `format:"html"` on `/render` uses local Handlebars.
+
+For an installed `print-*` artifact, send exactly one of `params.documentId` (html, preview or pdf) or `params.documentIds`
+(pdf only). The same ID bounds apply. After session, CSRF and report checks, the server verifies the active role and organization
+and queries the artifact's primary NEO entity with a one-row ID filter for **every** record. This applies tab predicates on shared
+tables before report SQL runs. Multi-document PDFs reuse the trusted template, with separate page breaks and QR data per record.
+
+### Service configuration and delivery
+
+`cli/src/jsreport-client.js` is shared by the report server and CLI render and preview commands. Set `JSREPORT_URL` to a private
+HTTP(S) origin such as `http://jsreport:5488` and supply `JSREPORT_USERNAME` and `JSREPORT_PASSWORD` through the server environment.
+Keep them out of browser variables and source control. The client uses HTTP Basic on `/api/report`, refuses redirects, times out
+after 90 s and verifies HTTP 200 and the PDF or XLSX signature when applicable. Renderer failures return `502 REPORT_RENDER_FAILED`
+without exposing upstream bodies. There is no default origin or public fallback.
+
+For a host-side development server, export the same service credentials locally and run the following from Core with GO at
+`../modules/com.etendoerp.go`. The local Compose overlay binds only loopback. `JSREPORT_PORT` controls the host port and the client
+still needs the matching `JSREPORT_URL`. Use `make report-stop` to stop the service.
+
+The standalone `sf-report-serve` CLI checks standard Docker installation locations on macOS, Linux and Windows.
+For a custom installation, set `JSREPORT_DOCKER_BIN` to a trusted absolute executable path such as `/opt/docker/bin/docker`.
+The CLI ignores `PATH` for Docker lookup and stops if an explicit path is invalid.
+
+```sh
+export JSREPORT_URL="http://127.0.0.1:${JSREPORT_PORT:-5488}"
+make report-build
+make report-serve-detach
+```
+
+Release `@etendo-ai/schema-forge-cli` with the new handlers and update the consuming application's dependency before rollout.
+`LOCAL_CORE=1` is an opt-in development shortcut. Build the report server with the functional application's assembled context,
+including the trusted printable modules and dictionaries. Deploy the matching GO endpoint and provision the private renderer
+and credentials. Infrastructure must remove public jsreport routes, isolate the service and restrict outbound access.
+
+## Query request and answer (ETP-6080)
+
+`handleReportQuery` returns the interactive report's data as JSON.
 
 Body: `{ params, locale, limit? }`. `params` are the contract's parameters, the same values `/render` takes. A JSON `null` body reads as `{}`. `limit` caps the main query only and must be a positive safe integer.
 
@@ -37,6 +117,24 @@ Errors are `{ error, code }`:
 
 The dev plugin's render does not map NEO errors this way yet (it still answers 500); see follow-up: Dev report plugin parity for NEO client errors.
 
+## Compression and `Server-Timing` (ETP-6601)
+
+`cli/src/report-http.js`, production report server only (the dev plugin writes its own answers).
+
+- Every JSON answer of 1 KB or more is gzipped (level 1, off the event loop) when `Accept-Encoding` names gzip. It always carries `Vary: Accept-Encoding`. The HTML and binary answers of `/render` are not compressed here.
+- `/query` and a successful `/render` carry `Server-Timing`, in ms, so the browser's network panel shows where the time went. A request refused early carries only the marks it reached.
+
+| Mark | Route | Time spent in |
+|---|---|---|
+| `auth` | both | session lookup and report access check |
+| `wait` | `/query` | tenant queue and pool connection |
+| `org` | both | organization access check (on `/render` it includes reading the contract) |
+| `sql` | both | the report's SQL; on `/render` it includes the connection, the company logo, and the NEO call of a `source: 'neo'` report |
+| `serialize` | `/query` | building the answer, stringify and gzip |
+| `render` | `/render` | grouping, template and jsreport |
+
+`handleReportQuery` fills the optional `timings` dep; without it nothing is measured.
+
 ## One SQL runner
 
 `runReportSql(pool, contract, { clientId, params, locale, limit, mainSql })` runs the contract's main query plus the optional `openingQuery` and `operandsQuery`, with the same placeholder rules everywhere. `/query`, the report-server `/render` and the dev plugin's render all call it, so the screen and the exports read the same numbers. `limit` is spliced into the SQL text, so anything but a positive safe integer throws a `TypeError`.
@@ -49,6 +147,17 @@ The dev plugin's render does not map NEO errors this way yet (it still answers 5
 - Fail closed: a network error, a non-2xx answer or an unreadable body throws `502 REPORT_ACCESS_UNAVAILABLE`. It is never reported as 401 or 403.
 - Deploy skew: a backend that does not send `governed` yet (older `com.etendoerp.go`) is not enforced. Drop that branch once every environment runs the module version that sends it.
 - `assertSelectorAccess(session, type, { etendoBase })` (ETP-6786) guards `GET /api/report-selectors/:type`: `403 SELECTOR_ACCESS_DENIED` unless `type` is in `selectors` of the same answer. There is no deploy-skew pass here: without the list every selector is refused, so `com.etendoerp.go` must be deployed first.
+
+### Answers remembered for 30 s (ETP-6601)
+
+The production server keeps the `/sws/go/session` and `myreportaccess` answers in memory for 30 s (`createAuthCache`, one per process), so a run of filter changes does not ask Tomcat each time. `/query` and `/render` use it; the selectors and the dev engine do not.
+
+- The key is a SHA-256 of the session cookie (plus `Origin`/`Referer` for the access answer). Changing role or environment rotates the cookie, so it applies at once.
+- It keeps the answer, not the verdict: the CSRF token, the report and the organization are checked on every request, the organization against the database.
+- Only a complete answer is kept: a 401, a 5xx, a network error, a session with no client or an access answer with no `governed` list is asked again.
+- The 30 s run from the answer; use does not extend them. At most 500 entries, the oldest leaves first.
+
+**Accepted delay:** for up to 30 s a holder of the cookie and its CSRF token can still read reports after the session is closed or revoked, the user's role changes or loses a report or an organization, or the company is blocked. The rest of the application is not affected.
 
 ## `expandedNodeIds` (`cli/src/report-grouping.js`)
 
@@ -260,7 +369,21 @@ A contract that declares `tree: 'groups'` and has `sql.query` (`isGroupsTree`) i
 
 ### Render side of the groups tree
 
-`isGroupsTreeRender(contract, params)` is true only when the view sends `expandedNodeIds` or `visibleNodeIds`; then `/render` reads the contract's SQL even for a `source: 'neo'` contract (the classic viewer and every other request keep the NEO path, and `checkRenderOrgAccess` only reads `__ORGID__` for the groups render). `buildRenderGroupsTree(rows, params, contract, locale)` returns the rows on screen (`visibleNodeIds` wins, else the groups open in `expandedNodeIds`, else the whole tree) and puts the whole answer in `meta` (`groupsTotals`, `groupsKpis`, `groupsCompare`, `groupsMeasure`, `groupsGroupBy` / `groupsThenBy`, `groupsHeaders` with the dates in the comparison column headers, `groupsCurrencySymbol`, `groupsItems`). The template set is `groupsTemplateFile(format)`: `template-groups.hbs` (HTML/PDF), `template-groups-excel.hbs`, `template-groups-csv.hbs`, which live in the report's artifact directory.
+**The groups format is the default of `/render` for a `tree: 'groups'` contract (ETP-6942).** Both engines pass the request through `resolveRenderParams(artifactsDir, reportId, params)` once, before any check or query, and every later step (org and date checks, SQL, row cap, tree, template choice, printed filters) reads the params it returns:
+
+| Request | What prints |
+|---|---|
+| `expandedNodeIds` or `visibleNodeIds` | those rows, groups format |
+| neither (or blank) | the whole tree, groups format (`expandedNodeIds: 'all'`) |
+| `params._viewer: "classic"` | the classic viewer: the report's own source (NEO) and templates, whatever nodes the params name |
+
+- `_viewer` travels **inside `params`**: `readRenderRequest` answers `400 INVALID_PRINT_REQUEST` to an unknown top-level body field, while the params of a report other than `print-*` are free-form. `resolveRenderParams` removes it, so it never reaches the NEO handler, `meta.params` or the printed filters. The classic viewer must send it for a `tree: 'groups'` report; blank node params do not identify it. Any other report does not send it.
+- A **required** `type: 'date'` parameter left out of a groups render (Stock's `dateTo`) is today on the server's clock, the same day the `noFuture` check reads. The other params may be absent: `groupBy` takes the contract's default, `thenBy` / `compareDate` mean none, `measure` means `both`, and a missing org is still judged by `assertReportOrgAccess`.
+- Any other report gets its params back untouched; the chart tree still needs its nodes (`isChartTreeRender`).
+- **For an API caller that names neither nodes nor `_viewer`**, besides the format: `limit` is ignored (a cap would drop leaves, see "No row cap" above), and the org check runs, so a role limited to some organizations that sends no `orgId` can get `403 ORG_ACCESS_DENIED` where the NEO path answered.
+- **Deploy order:** the frontend that sends `_viewer` first, in production, then this change to core's `develop`. It is safe that way round because a server without `resolveRenderParams` accepts the extra param and prints the classic format as before: it goes into the NEO body, where the Stock handler does not read it, and `filterAndTransformParams` prints no param the contract does not declare. The other way round, the classic viewer prints the groups format until the frontend is updated. **The core PR must not be merged into core's `develop` before the functional change is in production**: `promote-develop-to-main.yml` merges the whole of `develop` into `main`, so once there the change goes out with the next promotion, whoever runs it. And `main` is what gets deployed: the functional repo's `deploy-staging.yml` (job `deploy-report-server`) checks out `schema_forge_core` with no `ref`, so it builds the image from core's default branch (`main`), not from the pinned package version. Once this is on `main`, the next functional deploy of any environment ships it, whatever version is pinned.
+
+`isGroupsTreeRender(contract, params)` is true when the resolved params carry `expandedNodeIds` or `visibleNodeIds`; then `/render` reads the contract's SQL even for a `source: 'neo'` contract (`checkRenderOrgAccess` only reads `__ORGID__` for the groups render). `buildRenderGroupsTree(rows, params, contract, locale)` returns the rows on screen (`visibleNodeIds` wins, else the groups open in `expandedNodeIds`, else the whole tree) and puts the whole answer in `meta` (`groupsTotals`, `groupsKpis`, `groupsCompare`, `groupsMeasure`, `groupsGroupBy` / `groupsThenBy`, `groupsHeaders` with the dates in the comparison column headers, `groupsCurrencySymbol`, `groupsItems`). The template set is `groupsTemplateFile(format)`: `template-groups.hbs` (HTML/PDF), `template-groups-excel.hbs`, `template-groups-csv.hbs`, which live in the report's artifact directory.
 
 Two row decorators feed the templates so they only choose wording:
 
