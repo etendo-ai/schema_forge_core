@@ -37,7 +37,7 @@ import { resolveGrouping, buildNestedGroups, buildRenderAccountTree, buildRender
 import { applyPlaceholders } from '../../cli/src/report-sql.js';
 import { filterAndTransformParams } from '../../cli/src/report-filters.js';
 import { hydrateDocumentBranding, resolveCompanyLogoDataUrl } from '../../cli/src/report-branding.js';
-import { resolveReportSession, reportAuthErrorBody, assertReportOrgAccess, assertReportAccess, createAuthCache } from '../../cli/src/report-auth.js';
+import { resolveReportSession, reportAuthErrorBody, assertReportOrgAccess, assertReportAccess, assertSelectorAccess, createAuthCache } from '../../cli/src/report-auth.js';
 import { handleReportQuery, runReportSql, isChartTreeRender, isGroupsTreeRender, reportAccessId, invalidDateParam, resolveRenderParams } from '../../cli/src/report-query.js';
 import { buildRenderGroupsTree, groupsTemplateFile } from '../../cli/src/report-groups.js';
 import { xlsxSheetOptionsFor, applyXlsxSheetOptions } from '../../cli/src/xlsx-sheet-options.js';
@@ -802,6 +802,7 @@ async function fetchReportSelectors(selectorMatch, url, req, res) {
   let session;
   try {
     session = await resolveReportSession(req.headers, { method: req.method, etendoBase: ETENDO_URL });
+    await assertSelectorAccess(session, type, { etendoBase: ETENDO_URL });
   } catch (e) {
     const { status, body } = reportAuthErrorBody(e);
     await json(res, status, body);
