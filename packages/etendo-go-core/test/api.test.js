@@ -73,6 +73,14 @@ describe('onboarding session API — identity cluster (ETP-4576)', () => {
       assert.deepEqual(result, { token: 'new-account' });
     });
 
+    it('returns a 202 check_email answer as parsed data, not as an error (ETP-6782)', async () => {
+      const { fetchImpl } = recordingFetch(jsonResponse({ status: 'check_email' }, { status: 202 }));
+
+      const result = await registerAccount(fetchImpl, '/etendo', { email: 'ada@example.com' });
+
+      assert.deepEqual(result, { status: 'check_email' });
+    });
+
     it('carries the lead attribution of the visitor, when the browser has it (ETP-6363)', async () => {
       const { calls, fetchImpl } = recordingFetch(jsonResponse({ token: 'new-account' }));
       const previous = { document: globalThis.document, window: globalThis.window };
