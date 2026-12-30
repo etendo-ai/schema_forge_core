@@ -56,6 +56,13 @@ describe('buildDocumentQrText', () => {
     );
   });
 
+  it('keeps the full date of a timestamp column read as text', () => {
+    assert.equal(
+      buildDocumentQrText({ documentno: 'SO-1', dateordered: '2026-01-05 00:00:00' }),
+      'N:SO-1|D:2026-01-05'
+    );
+  });
+
   it('uses movementdate for shipments/receipts (no amount/currency fields)', () => {
     assert.equal(
       buildDocumentQrText({ doc_type: 'Shipment', documentno: 'SH-1', movementdate: '2026-08-02T00:00:00Z', bp_name: 'ACME', status: 'CO' }),

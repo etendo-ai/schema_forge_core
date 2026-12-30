@@ -7,8 +7,9 @@
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import { strict as assert } from 'node:assert';
 import { EventEmitter } from 'node:events';
+import pg from 'pg';
 import {
-  getSharedPool, resetSharedPool, closeSharedPool, getPoolLimits, withReportClient, abortOnClose,
+  reportPgTypes, getSharedPool, resetSharedPool, closeSharedPool, getPoolLimits, withReportClient, abortOnClose,
   acquireTenantSlot, activeTenantSlots, resetTenantSlots, isStatementTimeout, ReportTimeoutError, ReportCancelledError,
 } from '../src/report-db.js';
 
@@ -33,8 +34,17 @@ describe('shared pool', () => {
     const b = getSharedPool(P, { host: 'h' });
     assert.equal(a, b);
     assert.equal(created.length, 1);
-    assert.deepEqual(created[0], { host: 'h', ...getPoolLimits() });
+    assert.deepEqual(created[0], { host: 'h', types: reportPgTypes, ...getPoolLimits() });
     assert.ok(created[0].max > 0 && created[0].statement_timeout > 0 && created[0].connectionTimeoutMillis > 0 && created[0].idleTimeoutMillis > 0);
+  });
+
+  it('reads date and timestamp columns as text, every other type as pg does', () => {
+    for (const oid of [1082, 1114]) {
+      assert.equal(reportPgTypes.getTypeParser(oid, 'text')('2026-01-05 00:00:00'), '2026-01-05 00:00:00');
+    }
+    for (const oid of [1184, 1700, 23]) {
+      assert.equal(reportPgTypes.getTypeParser(oid, 'text'), pg.types.getTypeParser(oid, 'text'));
+    }
   });
 
   it('logs an idle client error instead of crashing the process', () => {
