@@ -312,7 +312,7 @@ describe('buildJsreportHelpersString — behavioural parity between the emitted 
   const CASES = {
     formatDate: [
       [null], [undefined], [''], [0],
-      ['2026-08-06'], ['2026-08-06T12:34:56Z'],
+      ['2026-08-06'], ['2026-08-06 12:34:56.789'], ['2026-08-06T12:34:56Z'],
       ['not a date'], ['06/08/2026'], [{}], [NaN],
     ],
     formatBoolean: [[null], [undefined], [''], [0], [1], [false], [true], ['x']],
@@ -778,4 +778,16 @@ describe('periodPages / periodOrder — cap and range total, live and emitted (E
       assert.deepEqual(h.periodOrder(PERIODS, {}), [1, 2, 0]);
     });
   }
+});
+
+describe('buildJsreportHelpersString — formatDate reads a SQL timestamp text as a calendar day', () => {
+  const { formatDate } = evalBuiltHelpers(buildJsreportHelpersString(), ['formatDate']);
+
+  it('ignores the time of day', () => {
+    assert.equal(formatDate('2026-06-10 23:59:59.123456'), '10/06/2026');
+  });
+
+  it('keeps a year below 100, which new Date() rejects', () => {
+    assert.equal(formatDate('0031-05-12 00:00:00'), '12/05/0031');
+  });
 });

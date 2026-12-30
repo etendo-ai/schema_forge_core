@@ -1609,12 +1609,17 @@ describe('Journal entries (ETP-6513)', () => {
 
   describe('sqlDateDay', () => {
     it('passes a yyyy-MM-dd string through', () => assert.equal(sqlDateDay('2026-03-04'), '2026-03-04'));
-    it('rounds a server-local midnight Date east of UTC to the right day', () => {
-      assert.equal(sqlDateDay(new Date('2026-01-04T23:00:00.000Z')), '2026-01-05');
-      assert.equal(sqlDateDay('2026-01-04T23:00:00.000Z'), '2026-01-05');
-    });
-    it('rounds a server-local midnight west of UTC to the right day', () => {
-      assert.equal(sqlDateDay(new Date('2026-01-05T03:00:00.000Z')), '2026-01-05');
+    it('reads the day of a timestamp text, whatever its time and the process timezone', () => {
+      const tz = process.env.TZ;
+      try {
+        for (const zone of ['Europe/Madrid', 'America/Argentina/Buenos_Aires', 'Pacific/Auckland']) {
+          process.env.TZ = zone;
+          assert.equal(sqlDateDay('2026-01-05 00:00:00'), '2026-01-05', zone);
+          assert.equal(sqlDateDay('2026-01-05 23:30:00'), '2026-01-05', zone);
+        }
+      } finally {
+        if (tz === undefined) delete process.env.TZ; else process.env.TZ = tz;
+      }
     });
     it('returns empty for a missing value and the 10-char prefix for garbage', () => {
       assert.equal(sqlDateDay(null), '');
