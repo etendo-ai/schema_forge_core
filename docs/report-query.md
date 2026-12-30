@@ -321,6 +321,8 @@ Functional reference for the first consumer, with the client side (Columnas, the
 
 `cli/src/report-db.js`. The report server (`tools/report-server/server.js`) keeps one module-level pool for `/render`, `/query`, the logo lookup and the selectors, capped at `REPORT_DB_POOL_MAX` pooled connections. Dedicated cancellation connections are an explicit exception to that cap, described below. `handleReportQuery` takes `pool` (shared, never ended) instead of `createPool` (per request, ended: the dev engine); `createPool` still works.
 
+**Dates are text (ETP-6100).** `getSharedPool` sets `types: reportPgTypes`, so SQL `date` and `timestamp` (without time zone) columns arrive as the text Postgres sends (`yyyy-MM-dd`, `yyyy-MM-dd HH:mm:ss` with an optional fraction), whatever the server timezone. They are calendar values: `pg`'s default turns them into a `Date` at the server's local midnight, which JSON sends as the day before east of UTC. Every other type keeps `pg`'s parser (`timestamptz` included). A pool created elsewhere for report SQL must pass the same `types` (the dev engine's `createReportPool` does). Read the day with `sqlDateDay` (`report-grouping.js`, first 10 characters); the `formatDate` report helper accepts the trailing time.
+
 | Env | Default | Meaning |
 |---|---|---|
 | `REPORT_DB_POOL_MAX` | 10 | max connections |

@@ -8,6 +8,22 @@
  * `cancelBackend`). A checked-out client is held until its cancel finishes.
  */
 
+import pg from 'pg';
+
+const DATE_OID = 1082;
+const TIMESTAMP_OID = 1114;
+
+/**
+ * The `types` option of every report pool (ETP-6100): SQL `date` and `timestamp` stay the text
+ * Postgres sends. They are calendar values, and pg would turn them into a Date at the server's
+ * local midnight, which JSON sends as the day before when the server is east of UTC.
+ */
+export const reportPgTypes = {
+  getTypeParser: (oid, format) => (oid === DATE_OID || oid === TIMESTAMP_OID
+    ? (text) => text
+    : pg.types.getTypeParser(oid, format)),
+};
+
 const intEnv = (name, dflt) => {
   const n = Number.parseInt(process.env[name], 10);
   return Number.isFinite(n) && n > 0 ? n : dflt;
@@ -51,7 +67,7 @@ let cancelConfig;
  */
 export function getSharedPool(PoolClass, baseConfig, ClientClass) {
   if (!sharedPool) {
-    sharedPool = new PoolClass({ ...baseConfig, ...getPoolLimits() });
+    sharedPool = new PoolClass({ ...baseConfig, types: reportPgTypes, ...getPoolLimits() });
     sharedPool.on?.('error', (e) => console.error('[report-db] idle client error:', e?.message));
     const cancelTimeoutMs = getPoolLimits().connectionTimeoutMillis;
     cancelConfig = ClientClass ? { ClientClass, config: { ...baseConfig, application_name: 'etendo-report-cancel', connectionTimeoutMillis: cancelTimeoutMs, statement_timeout: cancelTimeoutMs, query_timeout: cancelTimeoutMs } } : undefined;
