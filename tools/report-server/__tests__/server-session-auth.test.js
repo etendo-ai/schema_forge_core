@@ -29,7 +29,7 @@ const SERVER_SRC = readFileSync(fileURLToPath(new URL('../server.js', import.met
 
 describe('server.js — imports report-auth.js instead of decoding the JWT locally', () => {
   it('imports resolveReportSession and reportAuthErrorBody from the shared module', () => {
-    assert.match(SERVER_SRC, /import \{ resolveReportSession, reportAuthErrorBody(, assertReportOrgAccess)?(, assertReportAccess)?(, createAuthCache)? \} from '\.\.\/\.\.\/cli\/src\/report-auth\.js'/);
+    assert.match(SERVER_SRC, /import \{ resolveReportSession, reportAuthErrorBody(, assertReportOrgAccess)?(, assertReportAccess)?(, assertSelectorAccess)?(, createAuthCache)? \} from '\.\.\/\.\.\/cli\/src\/report-auth\.js'/);
   });
 
   it('no longer defines or calls getClientIdFromToken — the unverified JWT decode is gone', () => {
@@ -99,6 +99,17 @@ describe('server.js — POST /api/reports/:id/query delegates to the shared hand
 });
 
 describe('server.js — fetchReportSelectors (GET /api/report-selectors/:type) resolves the session BEFORE any query', () => {
+  it('checks the role\'s selector access after the session and before any pool or query (ETP-6786)', () => {
+    const fnStart = SERVER_SRC.indexOf('async function fetchReportSelectors(');
+    const fn = SERVER_SRC.slice(fnStart, SERVER_SRC.indexOf('\nfunction addWarehouseOrgFilters', fnStart));
+    const sessionIdx = fn.indexOf('await resolveReportSession(');
+    const accessIdx = fn.indexOf('await assertSelectorAccess(session, type, { etendoBase: ETENDO_URL })');
+    const poolIdx = fn.indexOf('await getPool()');
+    assert.ok(sessionIdx >= 0 && accessIdx > sessionIdx, 'the access check must follow the session');
+    assert.ok(poolIdx > accessIdx, 'no DB access before the access check');
+    assert.doesNotMatch(fn, /authCache/, 'the selectors ask Etendo every time: no cached session or access answer');
+  });
+
   it('calls resolveReportSession before building any query, and scopes byClient unconditionally', () => {
     const fnStart = SERVER_SRC.indexOf('async function fetchReportSelectors(');
     assert.ok(fnStart >= 0);
