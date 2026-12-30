@@ -328,6 +328,25 @@ export async function assertReportAccess(session, reportId, { etendoBase, fetchI
 }
 
 /**
+ * ETP-6786: rejects a report selector the session's role cannot read, BEFORE any selector query.
+ * `selectors` in NEO's `myreportaccess` lists the selector types used by the reports the role can
+ * open; which report uses which selector is decided only there. Unlike `assertReportAccess`, a
+ * backend that does not send the list is refused: a selector lists company records.
+ *
+ * @param {{forwardHeaders: object}} session from resolveReportSession
+ * @param {string} type the selector type
+ * @param {{etendoBase: string, fetchImpl?: Function}} deps
+ * @throws {ReportAuthError} 403 SELECTOR_ACCESS_DENIED, 502 REPORT_ACCESS_UNAVAILABLE
+ */
+export async function assertSelectorAccess(session, type, { etendoBase, fetchImpl = fetch } = {}) {
+  // Never cached: a selector lists company records, so a role or access change applies at once.
+  const data = await readReportAccess(session?.forwardHeaders || {}, { etendoBase, fetchImpl });
+  if (!Array.isArray(data?.selectors) || !data.selectors.includes(type)) {
+    throw new ReportAuthError(403, 'SELECTOR_ACCESS_DENIED', 'The role has no access to this selector');
+  }
+}
+
+/**
  * The headers `assertReportAccess` needs, built from the request alone so the
  * access check can start without waiting for the session lookup (ETP-6146).
  * @param {object} headers incoming request headers
