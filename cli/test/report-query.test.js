@@ -11,8 +11,8 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { handleReportQuery, buildQueryResponse, runReportSql, isChartTreeRender, isGroupsTree, isGroupsTreeRender, reportAccessId, reportContractPath, reportRenderErrorBody, invalidDateParam, isCalendarDay, resolveRenderParams } from '../src/report-query.js';
-import { buildAccountReportTree, ELEMENT_LEVEL_RANK } from '../src/report-grouping.js';
+import { handleReportQuery, buildQueryResponse, runReportSql, isChartTreeRender, isGroupsTree, isGroupsTreeRender, reportAccessId, reportContractPath, reportRenderErrorBody, invalidDateParam, isCalendarDay, resolveRenderParams, FOLD_MIN_ROWS } from '../src/report-query.js';
+import { buildAccountReportTree, ELEMENT_LEVEL_RANK, toJournalEntries } from '../src/report-grouping.js';
 import { buildRenderGroupsTree } from '../src/report-groups.js';
 import { createAuthCache } from '../src/report-auth.js';
 import { maxPeriodBucketsFor, ReportPeriodsError } from '../src/report-periods.js';
@@ -398,6 +398,50 @@ describe('handleReportQuery — answers', () => {
     assert.equal((await call('ledger', { body: { params: { splitBy: 'bpartner', splitNodeId: 'x' } } })).status, 400);
     assert.equal((await call('profit-loss', { body: { params: { splitBy: 'project', splitNodeId: 'x' } } })).status, 400);
     assert.equal((await call('profit-loss', { body: { params: { splitBy: 'bpartner' } } })).status, 400);
+  });
+});
+
+describe('handleReportQuery — folded entry list (ETP-6932)', () => {
+  before(() => {
+    writeContract('journal', { body: 'entries', parameters: [{ name: 'orgId' }], sql: { query: "SELECT 'JOURNAL'" } });
+  });
+  // Two lines per entry; the last entry is unbalanced and shown in part.
+  const lines = (count) => Array.from({ length: count }, (_, i) => {
+    const last = i >= count - 2;
+    return {
+      fact_acct_group_id: `G${i >> 1}`, dateacct: '2026-01-31', entry_no: (i >> 1) + 1, document_type: 'AR Invoice', bpname: 'Acme',
+      account_no: i % 2 ? '700' : '430', amtacctdr: i % 2 ? '0' : '10.5', amtacctcr: i % 2 ? '10.5' : '0', entry_balanced: !last, entry_partial: last,
+    };
+  });
+  const ask = (reportId, marker, rows, body) => call(reportId, { pool: fakePool({ [marker]: rows }), body });
+
+  it('over the threshold, answers the entries with their totals and flags, without their lines', async () => {
+    const rows = lines(FOLD_MIN_ROWS + 2);
+    const { status, body } = await ask('journal', "'JOURNAL'", rows, { fold: true });
+    assert.equal(status, 200);
+    assert.deepEqual(Object.keys(body), ['kind', 'entries']);
+    assert.equal(body.kind, 'entries');
+    assert.equal(body.entries.length, rows.length / 2);
+    assert.ok(body.entries.every((e) => !('lines' in e)));
+    const { lines: _lines, ...expected } = toJournalEntries(rows).at(-1);
+    assert.deepEqual(body.entries.at(-1), expected);
+    assert.deepEqual([expected.debit, expected.credit, expected.balanced, expected.partial], [10.5, 10.5, false, true]);
+  });
+
+  it('at the threshold it still answers every row: the browser filters those itself', async () => {
+    const { body } = await ask('journal', "'JOURNAL'", lines(FOLD_MIN_ROWS), { fold: true });
+    assert.equal(body.kind, 'rows');
+    assert.equal(body.rows.length, FOLD_MIN_ROWS);
+  });
+
+  it('only `fold: true` folds; an older view gets its rows', async () => {
+    for (const body of [{}, { fold: false }, { fold: 'true' }, { params: { fold: true } }]) {
+      assert.equal((await ask('journal', "'JOURNAL'", lines(FOLD_MIN_ROWS + 2), body)).body.kind, 'rows', JSON.stringify(body));
+    }
+  });
+
+  it('a report that is not an entry list ignores it', async () => {
+    assert.equal((await ask('ledger', "'LEDGER'", lines(FOLD_MIN_ROWS + 2), { fold: true })).body.kind, 'rows');
   });
 });
 

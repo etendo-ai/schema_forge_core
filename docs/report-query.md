@@ -84,7 +84,7 @@ and credentials. Infrastructure must remove public jsreport routes, isolate the 
 
 `handleReportQuery` returns the interactive report's data as JSON.
 
-Body: `{ params, locale, limit? }`. `params` are the contract's parameters, the same values `/render` takes. A JSON `null` body reads as `{}`. `limit` caps the main query only and must be a positive safe integer.
+Body: `{ params, locale, limit?, fold? }`. `params` are the contract's parameters, the same values `/render` takes. A JSON `null` body reads as `{}`. `limit` caps the main query only and must be a positive safe integer. `fold: true` asks for a long entry list without its lines (ETP-6932, see *Entry list body*).
 
 | Report kind | Answer |
 |---|---|
@@ -94,6 +94,7 @@ Body: `{ params, locale, limit? }`. `params` are the contract's parameters, the 
 | Split with `periods` (needs `sql.splitPeriodQuery`, ETP-6239) | `{ kind: 'split', rows, periods, hiddenCount }`, rows with `cells[]` |
 | Grouped listing (`tree: 'groups'` + `sql.query`, ETP-6417: Stock) | `{ kind: 'tree', shape: 'groups', groupBy, thenBy, compare, rows, totals, kpis }` (see *Grouped listing*) |
 | Listing (General Ledger, Journal Entries) | `{ kind: 'rows', rows, openingRows }` |
+| Entry list with `fold: true` and more than 20,000 rows (ETP-6932) | `{ kind: 'entries', entries }` |
 
 Errors are `{ error, code }`:
 
@@ -181,6 +182,8 @@ Hidden parameters read by `buildRenderJournal` (`cli/src/report-grouping.js`):
 - `entryGroupBy`: one of `JOURNAL_GROUPINGS` (`''`, `day`, `month`, `family`).
 
 Shape: `{ by, groups: [{ key, label, entries, debit, credit }], totals: { debit, credit, entries, unbalanced } }`. Each entry: `key, factAcctGroupId, date, entryNo, documentType, docBaseType, isReturn, documentNo, family, bpName, description, lines, debit, credit, balanced, partial, open`. `balanced` is the whole entry: the SQL returns `entry_balanced` (all the entry's lines, ignoring line filters such as account, contact or org) and `entry_partial` (the lines returned are not the whole entry) on every row; `toJournalEntries` uses them, and falls back to the sum of the lines received (`partial: false`) when the rows carry no `entry_balanced` (mock data). Group labels come from `journalGroupLabel` (the contract's `entryFamily` option label for `family`; `Intl` in UTC for `day` / `month`). The UI string `unbalanced` is in `REPORT_UI_STRINGS`.
+
+**Folded answer (ETP-6932).** `/query` with `fold: true` on a `body: 'entries'` contract answers `{ kind: 'entries', entries }` when the query returns more than `FOLD_MIN_ROWS` (20,000) rows: what `toJournalEntries` builds, without `lines`. At 50k accounting lines a year that is 4.6 MB instead of 23.3 MB (0.48 / 1.54 MB with gzip). The SQL still reads every line: only the answer shrinks. The view asks for an open entry's lines with `factAcctGroupId` plus its own filters. Up to the threshold, or for any other value of `fold` or any other report, the answer is unchanged, so either side can be deployed first. The threshold matches the SPA's `NARROW_MAX_ROWS`; change both together.
 
 `docTypeLabel(docbasetype, isreturn, translatedName, locale)` (`cli/src/report-i18n.js`) is the document-type label the reports print (return variants of MMR/MMS first, then `DOC_TYPE_LABEL_OVERRIDES`, else the translated name). The jsreport helper `translateDocType` keeps its own copy because it is stringified into the container; change both.
 
