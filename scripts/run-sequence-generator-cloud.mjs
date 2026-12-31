@@ -4,6 +4,10 @@ import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
+// These are public hosts. Once the CloudFront backoffice login guard is applied
+// (ETP-6790) they answer 404 to /sws/login and this script stops working there:
+// the origins must then point at the backoffice hosts. See
+// docs/ops/cloudfront-alb-routing.md, "Backoffice login guard".
 export const ENVIRONMENTS = {
   staging: { name: 'staging', origin: 'https://go.staging.etendo.cloud' },
   experimental: { name: 'experimental', origin: 'https://go.experimental.etendo.cloud' },

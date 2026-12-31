@@ -105,7 +105,8 @@ Errors are `{ error, code }`:
 | 403 | `ORG_ACCESS_DENIED` | the role has no access to the requested organization (no SQL runs) |
 | 502 | `REPORT_ACCESS_UNAVAILABLE` | the report-access check could not be read (fail closed) |
 | 502 | `SESSION_BACKEND_UNAVAILABLE` | the session check failed |
-| 404 | `REPORT_NOT_FOUND` | unknown report id |
+| 404 | `REPORT_NOT_FOUND` | unknown report id: not a deployed `report-contract.json` (`reportContractPath`). `/render` answers it too (ETP-6783), after the session and access checks, so an anonymous caller learns nothing about which ids exist |
+| 400 | `INVALID_BODY`, `INVALID_PRINT_REQUEST` | the body is not JSON (`/query` answers the first; `/render` the second, also for a field it does not accept, and reads the body after the session check, so an anonymous malformed request still gets 401) |
 | 400 | `QUERY_NOT_SUPPORTED`, `INVALID_LIMIT`, `SPLIT_NOT_SUPPORTED` | bad request for this report |
 | 400 | `INVALID_PERIODS`, `PERIOD_RANGE_TOO_LONG` | a bad `periods` value (ETP-6239); `/render` answers the same `{ error, code }` |
 | 400 | `INVALID_DATE`, `FUTURE_DATE` | a declared `type: 'date'` parameter is not a real `yyyy-MM-dd` day, or a `noFuture: true` one is after tomorrow (ETP-6417); `/render` answers the same `{ error, code }` |
@@ -114,6 +115,9 @@ Errors are `{ error, code }`:
 | 504 | `REPORT_TIMEOUT` | the query ran past the statement timeout (ETP-6146); the UI shows a translated message |
 | 499 | `REPORT_CANCELLED` | the client disconnected; the SQL was cancelled (nobody reads this answer) |
 | 500 | `QUERY_FAILED` | logged server-side; the SQL and the DB message never reach the client |
+| 502 | `REPORT_RENDER_FAILED` | the private renderer (jsreport) failed |
+| 500 | `RENDER_FAILED` | `/render` failed for any reason not listed above (ETP-6783); `reportRenderErrorBody` sends no server text (path, SQL, stack), the cause is logged |
+| 500 | `INTERNAL_ERROR`, `SELECTOR_FAILED` | an unexpected failure of the server itself, of `GET /api/reports`, or of a selector (ETP-6783); fixed code, cause logged |
 
 The dev plugin's render does not map NEO errors this way yet (it still answers 500); see follow-up: Dev report plugin parity for NEO client errors.
 
@@ -146,6 +150,7 @@ The dev plugin's render does not map NEO errors this way yet (it still answers 5
 - `assertReportAccess(session, reportId, { etendoBase })` reads NEO `myreportaccess` (`SFMyReportAccess` in `com.etendoerp.go`). `governed` lists the report ids the Informes access catalog controls; `reportAccess` lists the ones the role can open (any tier). A governed report missing from `reportAccess` throws `403 REPORT_ACCESS_DENIED`. A report outside `governed` (a printable, a report open by design) passes.
 - Fail closed: a network error, a non-2xx answer or an unreadable body throws `502 REPORT_ACCESS_UNAVAILABLE`. It is never reported as 401 or 403.
 - Deploy skew: a backend that does not send `governed` yet (older `com.etendoerp.go`) is not enforced. Drop that branch once every environment runs the module version that sends it.
+- `assertSelectorAccess(session, type, { etendoBase })` (ETP-6786) guards `GET /api/report-selectors/:type`: `403 SELECTOR_ACCESS_DENIED` unless `type` is in `selectors` of the same answer. There is no deploy-skew pass here: without the list every selector is refused, so `com.etendoerp.go` must be deployed first.
 
 ### Answers remembered for 30 s (ETP-6601)
 
@@ -296,6 +301,8 @@ Summary and formula nodes get none: only the node whose query returned the colum
 **Result scope and start (ETP-6405).** A result row may also return `result_scope` (period queries: `own_result_scope`) and `result_from` / `result_from_ref` (period queries: `own_result_from` / `own_result_from_sly` / `own_result_from_prev`, as `'yyyy-MM-dd'` text). They are copied as is onto the matching split: `result.scope` / `result.from`, `resultRef.scope` / `resultRef.from`, `cells[i].result.scope`, `cells[i].result.from`, `.sly.from`, `.prev.from`. The core never reads them. The Balance Sheet uses them for its retained-earnings row: `scope: 'prior'` says the calculated part is the result of earlier fiscal years not yet regularized, and `from` is the first day it covers (the day after the last regularization, absent when there was none), so the client can open the matching Profit & Loss. A row without them is unchanged.
 
 ### Render side (`/render`)
+
+No `/render` answer carries server text from an unexpected failure (ETP-6783): the report id is checked with `reportContractPath` (the deployed contracts are the allow-list), and every other failure goes through `reportRenderErrorBody`, which keeps the status and message only of the failures the caller can act on (`ReportPeriodsError`, `ReportTimeoutError`, NEO's refusal) and answers `500 RENDER_FAILED` otherwise.
 
 Both engines pass `periodRows` and `periodSpec` from `runReportSql` into `buildRenderAccountTree(rows, operandRows, params, contract, period)`, which builds the same period tree and keeps the rows of the export's `compareMode` (`none`, `sly`, `prev`; anything else is `none`; `selectPeriodMode`). The `hiddenCount` / `columns` / `compareMode` params are read from the request like `periods`.
 

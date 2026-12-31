@@ -169,11 +169,14 @@ describe('report-server NEO fetch — Accept-Language (ETP-5013)', () => {
     });
 
     it('maps ReportUpstreamError in respondRenderError after periods/timeout and before the generic 500', () => {
-      const fn = SERVER_SRC.match(/function respondRenderError\([\s\S]*?\n\}\n/)[0];
+      // ETP-6783: the mapping lives in the shared reportRenderErrorBody, which respondRenderError delegates to.
+      assert.match(SERVER_SRC, /function respondRenderError\([\s\S]*?reportRenderErrorBody\(e\)/);
+      const QUERY_SRC = readFileSync(fileURLToPath(new URL('../../../cli/src/report-query.js', import.meta.url)), 'utf8');
+      const fn = QUERY_SRC.match(/export function reportRenderErrorBody\([\s\S]*?\n\}\n/)[0];
       const at = (needle) => fn.indexOf(needle);
       assert.ok(at("'ReportPeriodsError'") >= 0 && at('ReportTimeoutError') >= 0);
       assert.ok(at("'ReportUpstreamError'") > at('ReportTimeoutError'));
-      assert.ok(at("'ReportUpstreamError'") < at('json(res, 500'));
+      assert.ok(at("'ReportUpstreamError'") < at("'RENDER_FAILED'"));
     });
 
     it('builds the header with a conditional spread, never an unconditional key', () => {
