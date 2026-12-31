@@ -8,7 +8,7 @@
  *   node cli/src/report-preview.js --artifact business-partner --report listing
  *   node cli/src/report-preview.js --artifact bp --report listing --format xlsx
  *   node cli/src/report-preview.js --artifact bp --report listing --locale es_ES
- *   node cli/src/report-preview.js --artifact bp --report listing --port 5500
+ *   Requires JSREPORT_URL, JSREPORT_USERNAME and JSREPORT_PASSWORD.
  *   node cli/src/report-preview.js --artifact bp --report listing --open
  */
 
@@ -16,6 +16,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { existsSync } from 'node:fs';
+import { renderPrivateReport, rendererConfig } from './jsreport-client.js';
 import { isMainModule } from './utils.js';
 import { resolveRepoRoot } from './lib/repo-root.js';
 
@@ -25,7 +26,6 @@ const ROOT = resolveRepoRoot();
 // module location, not from the project root: the root's own `templates/` no longer holds them.
 const REPORT_HELPERS_DIR = join(dirname(fileURLToPath(import.meta.url)), 'report-helpers');
 
-const DEFAULT_PORT = 5488;
 const DEFAULT_LOCALE = 'en_US';
 const DEFAULT_FORMAT = 'pdf';
 
@@ -55,7 +55,7 @@ export function resolveLabel(labelObj, locale) {
  * Parse CLI flags into an options object.
  *
  * @param {string[]} argv - argument list (e.g. process.argv.slice(2))
- * @returns {{ artifact: string, report: string, format: string, locale: string, data: string|null, port: number, open: boolean }}
+ * @returns {{ artifact: string, report: string, format: string, locale: string, data: string|null, port: number|null, open: boolean }}
  */
 export function parsePreviewArgs(argv) {
   const opts = {
@@ -64,7 +64,7 @@ export function parsePreviewArgs(argv) {
     format: DEFAULT_FORMAT,
     locale: DEFAULT_LOCALE,
     data: null,
-    port: DEFAULT_PORT,
+    port: null,
     open: false,
   };
 
@@ -204,33 +204,12 @@ export function buildJsreportPayload(contract, rows, { locale, css, templateCont
 }
 
 // ---------------------------------------------------------------------------
-// Runtime helpers (not unit-tested — depend on I/O and network)
+// Runtime helpers
 // ---------------------------------------------------------------------------
 
-/**
- * POST a jsreport payload and return the response buffer.
- *
- * @param {object} payload - jsreport API payload
- * @param {number} port    - jsreport server port
- * @returns {Promise<Buffer>}
- */
-export async function renderReport(payload, port) {
-  const url = `http://localhost:${port}/api/report`;
-
-  // Use native fetch (Node.js 18+)
-  const response = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
-
-  if (!response.ok) {
-    const text = await response.text();
-    throw new Error(`jsreport error ${response.status}: ${text}`);
-  }
-
-  const arrayBuffer = await response.arrayBuffer();
-  return Buffer.from(arrayBuffer);
+/** The renderer origin and credentials belong to the server environment. */
+export async function renderReport(payload, env = process.env) {
+  return (await renderPrivateReport(payload, env)).body;
 }
 
 // ---------------------------------------------------------------------------
@@ -244,7 +223,7 @@ if (isMain) {
 
   if (!opts.artifact || !opts.report) {
     console.error(
-      'Usage: report-preview.js --artifact <name> --report <type> [--format pdf|xlsx] [--locale en_US] [--port 5488] [--open]'
+      'Usage: report-preview.js --artifact <name> --report <type> [--format pdf|xlsx] [--locale en_US] [--open]'
     );
     process.exit(1);
   }
@@ -325,13 +304,16 @@ if (isMain) {
     helpersCode,
   });
 
-  console.log(`[report-preview] Rendering via jsreport at port ${opts.port}...`);
+  console.log('[report-preview] Rendering via the private report service...');
   console.log(`[report-preview] Artifact: ${opts.artifact} | Report: ${opts.report} | Locale: ${opts.locale}`);
   console.log(`[report-preview] Rows: ${rows.length}`);
 
   let buffer;
   try {
-    buffer = await renderReport(payload, opts.port);
+    if (opts.port !== null && new URL(rendererConfig().origin).port !== String(opts.port)) {
+      throw new Error('Use JSREPORT_URL to configure the private renderer port');
+    }
+    buffer = await renderReport(payload);
   } catch (err) {
     console.error(`[report-preview] Render failed: ${err.message}`);
     console.error('[report-preview] Is jsreport running? Try: node cli/src/report-serve.js --detach');

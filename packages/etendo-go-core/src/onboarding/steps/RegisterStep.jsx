@@ -64,6 +64,10 @@ export function RegisterStep({ config, stepData, onNext, onBack, goToStep, setTo
   const sectorMissing = askSector && !isBusinessSector(sector);
   const [registerError, setRegisterError] = useState(null);
   const [registerLoading, setRegisterLoading] = useState(false);
+  // ETP-6782 — the address a "check your inbox" answer was given for. It is the only thing kept
+  // from the submission: no session was opened, and the password (an invitation asks for one) is
+  // cleared as soon as the panel shows. Plain state, so it is gone when the step unmounts.
+  const [checkEmailSentTo, setCheckEmailSentTo] = useState(null);
   const [showRegisterPassword, setShowRegisterPassword] = useState(false);
   // ETP-6081 — no password at sign-up: the account gets in by the session opened here and by the
   // one-time login link of the welcome mail, and creates a password later through "forgot
@@ -245,10 +249,26 @@ export function RegisterStep({ config, stepData, onNext, onBack, goToStep, setTo
           ...marketingConsentField,
           language: locale || config.defaultForm?.language || '',
         }, consentTexts);
+      // ETP-6782 — `/session/register` answers `202 {status:'check_email'}` for every well-formed
+      // request, whether or not the address already had an account, and opens no session: the
+      // session comes from the link in the mail. Checked BEFORE the credential, so an answer
+      // without one is not read as a failure. The browser cannot tell which case it was, and
+      // must not.
+      if (data?.status === 'check_email' && !data.csrfToken && !data.token) {
+        trackOnboarding(config, 'onboarding_register_check_email', {
+          action: 'register',
+          status: 'check_email',
+        });
+        setRegisterForm(f => ({ ...f, password: '' }));
+        setShowRegisterPassword(false);
+        setCheckEmailSentTo(registerForm.email.trim());
+        return;
+      }
       // ETP-4576 — a credential of EITHER kind marks an authenticated response.
       //
       // `/sws/go/session/register` sets the `__Host-` cookie and answers with
-      // `csrfToken`, which is the scheme this task moves the product to. But a
+      // `csrfToken`, which is the scheme this task moves the product to (ETP-6782: that endpoint
+      // now answers `202 check_email` instead, handled above). But a
       // host-supplied `registerHandler` may front an endpoint that never joined
       // the session family and still answers with a bearer `token` — Etendo GO's
       // `/company-invitations/register-and-accept` (ETP-4894) is exactly that,
@@ -323,24 +343,57 @@ export function RegisterStep({ config, stepData, onNext, onBack, goToStep, setTo
       data-testid="OnboardingLanguageSelect__79cf84" />
   ) : null;
 
+  const shellProps = {
+    switchPrompt: ui('onboardingSwitchToLoginPrompt'),
+    switchAction: ui('onboardingSwitchToLoginAction'),
+    switchTestId: 'action-switch-to-login',
+    onSwitch: () => {
+      setRegisterError(null);
+      setSsoError(null);
+      setShowRegisterPassword(false);
+      setCheckEmailSentTo(null);
+      if (goToStep) goToStep('login');
+    },
+    brandLabel: config.brandLabel || 'Etendo',
+    brandHref: config.brandHref,
+    headerContent: localeControl,
+    marketingTitle: ui('onboardingMarketingTitle'),
+    marketingDescription: ui('onboardingMarketingDescription'),
+    featureLabels: authFeatureLabels,
+  };
+
+  // ETP-6782 — "check your inbox" in place of the form. No "send again" button on purpose: it would
+  // have to keep the whole submission (password included) in state, and the backend ignores an
+  // anonymous re-issue inside its 15-minute cooldown anyway. Going back and submitting the form
+  // again after the hint's wait does the same, with nothing kept.
+  if (checkEmailSentTo) {
+    return (
+      <AuthShell data-testid="AuthShell__79cf84" {...shellProps}>
+        <div className="space-y-5" data-testid="register-check-email">
+          <div className="flex h-12 w-12 items-center justify-center rounded-full bg-emerald-50 text-emerald-600">
+            <EnvelopeSimpleIcon className="h-6 w-6" aria-hidden="true" data-testid="CheckEmailEnvelope__79cf84" />
+          </div>
+          <h1 className="text-3xl font-semibold tracking-[-0.06em] text-slate-900 sm:text-[2.7rem] sm:leading-[1.04]">
+            {ui('onboardingRegisterCheckEmailTitle')}
+          </h1>
+          <p className="text-base text-slate-600 sm:text-xl">
+            {ui('onboardingRegisterCheckEmailBody', { email: checkEmailSentTo })}
+          </p>
+          <p className="text-sm text-slate-500">{ui('onboardingRegisterCheckEmailHint')}</p>
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => setCheckEmailSentTo(null)}
+            data-testid="register-check-email-back">
+            {ui('onboardingRegisterCheckEmailBack')}
+          </Button>
+        </div>
+      </AuthShell>
+    );
+  }
+
   return (
-    <AuthShell
-      switchPrompt={ui('onboardingSwitchToLoginPrompt')}
-      switchAction={ui('onboardingSwitchToLoginAction')}
-      switchTestId="action-switch-to-login"
-      onSwitch={() => {
-        setRegisterError(null);
-        setSsoError(null);
-        setShowRegisterPassword(false);
-        if (goToStep) goToStep('login');
-      }}
-      brandLabel={config.brandLabel || 'Etendo'}
-      brandHref={config.brandHref}
-      headerContent={localeControl}
-      marketingTitle={ui('onboardingMarketingTitle')}
-      marketingDescription={ui('onboardingMarketingDescription')}
-      featureLabels={authFeatureLabels}
-      data-testid="AuthShell__79cf84">
+    <AuthShell data-testid="AuthShell__79cf84" {...shellProps}>
       <div className="mb-10">
         <h1 className="text-3xl font-semibold tracking-[-0.06em] text-slate-900 sm:text-[2.7rem] sm:leading-[1.04]">
           {ui('onboardingRegisterTitle')}

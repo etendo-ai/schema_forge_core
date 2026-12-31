@@ -16,11 +16,13 @@
 import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { applyPlaceholders } from './report-sql.js';
-import { buildAccountReportTree, buildChartAccountTree, parseExpandedNodeIds, buildPeriodAccountTree, buildPeriodCell, addVariation, accountSignMultiplier, cleanAmount, resultSplit, resultFields, resultMeta, balanceFields, unmappedAccounts, hasResult } from './report-grouping.js';
+import { hasReservedReportFields } from './printable-request.js';
+import { ALL_EXPANDED_NODES, buildAccountReportTree, buildChartAccountTree, parseExpandedNodeIds, buildPeriodAccountTree, buildPeriodCell, addVariation, accountSignMultiplier, cleanAmount, resultSplit, resultFields, resultMeta, balanceFields, unmappedAccounts, hasResult } from './report-grouping.js';
 import { buildGroupsQueryAnswer } from './report-groups.js';
 import { assertNoPeriodsToken, buildPeriodValues, comparedPeriodsFor, substitutePeriods, hasPeriods, hullParams, SCREEN_MAX_BUCKETS } from './report-periods.js';
 import { withReportClient, acquireTenantSlot, isStatementTimeout, ReportTimeoutError, ReportCancelledError } from './report-db.js';
 import { reportUpstreamErrorBody } from './report-upstream.js';
+import { ReportRendererError } from './jsreport-client.js';
 import { addTiming, timed } from './report-http.js';
 import { resolveReportSession, reportAuthErrorBody, assertReportOrgAccess, assertReportAccess, accessCheckSession } from './report-auth.js';
 
@@ -36,8 +38,9 @@ export const isChartTreeRender = (contract, params) => isChartTree(contract)
  */
 export const isGroupsTree = (contract) => contract?.tree === 'groups' && Boolean(contract.sql?.query);
 /**
- * /render only takes the groups path (the SQL, even for a `source: 'neo'` contract) when the interactive view
- * sends its expanded or visible nodes; any other request, the old viewer's included, keeps the NEO path unchanged.
+ * /render takes the groups path (the SQL, even for a `source: 'neo'` contract) when its params carry expanded or
+ * visible nodes. Both engines ask this of the params `resolveRenderParams` returned, which carry them for every
+ * request but the classic viewer's: that one keeps the NEO path.
  */
 export const isGroupsTreeRender = (contract, params) => isGroupsTree(contract)
   && (parseExpandedNodeIds(params?.expandedNodeIds) !== undefined || parseExpandedNodeIds(params?.visibleNodeIds) !== undefined);
@@ -224,6 +227,17 @@ export function buildQueryResponse(contract, params, { rows, openingRows, operan
   return { kind: 'rows', rows, openingRows };
 }
 
+/** A report's contract, or null when the id has no readable one. */
+function readContract(artifactsDir, reportId) {
+  const contractPath = reportContractPath(artifactsDir, reportId);
+  if (!contractPath) return null;
+  try {
+    return JSON.parse(readFileSync(contractPath, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
 /**
  * ETP-6783: the path of a report's `report-contract.json`, or null when `reportId` is not a deployed report.
  * The id must have the shape of a report id (no `.`, `/`, `%`) AND its contract must exist, so the contracts
@@ -238,13 +252,15 @@ export function reportContractPath(artifactsDir, reportId) {
 
 /**
  * ETP-6783: `{ status, body }` of the HTTP answer for a failed /render. The failures the caller can act on keep
- * their status and message (a bad `periods` value, a timeout, NEO's refusal); anything else is a fixed
- * `500 RENDER_FAILED` with no server text (paths, SQL, stack). The caller logs the cause.
+ * their status and message (a bad `periods` value, a timeout, NEO's refusal), a renderer failure is
+ * `502 REPORT_RENDER_FAILED`; anything else is a fixed `500 RENDER_FAILED` with no server text (paths, SQL,
+ * stack). The caller logs the cause.
  */
 export function reportRenderErrorBody(e) {
   if (e?.name === 'ReportPeriodsError') return { status: e.status, body: { error: e.message, code: e.code } };
   if (e instanceof ReportTimeoutError) return errorResult(504, 'REPORT_TIMEOUT');
   if (e?.name === 'ReportUpstreamError') return reportUpstreamErrorBody(e);
+  if (e instanceof ReportRendererError) return errorResult(502, 'REPORT_RENDER_FAILED');
   return errorResult(500, 'RENDER_FAILED');
 }
 
@@ -255,14 +271,8 @@ export function reportRenderErrorBody(e) {
  * requested id. Never an error: a bad contract is answered later, after the session and access checks.
  */
 export function reportAccessId(artifactsDir, reportId) {
-  const contractPath = reportContractPath(artifactsDir, reportId);
-  if (!contractPath) return reportId;
-  try {
-    const declared = JSON.parse(readFileSync(contractPath, 'utf8')).accessReportId;
-    return typeof declared === 'string' && REPORT_ID_SHAPE.test(declared) ? declared : reportId;
-  } catch {
-    return reportId;
-  }
+  const declared = readContract(artifactsDir, reportId)?.accessReportId;
+  return typeof declared === 'string' && REPORT_ID_SHAPE.test(declared) ? declared : reportId;
 }
 
 /** The report's SQL contract, or the error answer when it cannot be queried. */
@@ -314,8 +324,41 @@ export function invalidDateParam(contract, params, now = new Date()) {
   return null;
 }
 
+/**
+ * How the classic viewer names itself in a /render: `params._viewer: 'classic'` (ETP-6942). It travels inside the params
+ * because a server without `resolveRenderParams` accepts it there and ignores it, so the frontend can ship first.
+ */
+export const VIEWER_PARAM = '_viewer';
+export const CLASSIC_VIEWER = 'classic';
+
+/**
+ * The params a /render works with (ETP-6942), resolved once per request, before any check or query, so the org and date
+ * checks, the SQL, the headers and the printed filters of both engines read the same values.
+ *
+ * Only a `tree: 'groups'` report is affected; any other one gets its params back as they were:
+ *  - `_viewer: 'classic'`: the report prints from its own source and templates, whatever nodes were sent;
+ *  - no expanded or visible nodes: the whole tree prints, in the groups format (`expandedNodeIds: 'all'`);
+ *  - a required date left out: today, on the clock the `noFuture` check reads (the SQL cannot run without it).
+ *
+ * `_viewer` is never in the result: neither the NEO handler nor the printed filters see it. A report with no readable
+ * contract is left to the render's own error.
+ */
+export function resolveRenderParams(artifactsDir, reportId, params, { now = new Date() } = {}) {
+  const contract = readContract(artifactsDir, reportId);
+  if (!isGroupsTree(contract)) return params;
+  const { [VIEWER_PARAM]: viewer, ...sent } = params || {};
+  const asksGroups = isGroupsTreeRender(contract, sent);
+  if (viewer === CLASSIC_VIEWER) return asksGroups ? { ...sent, expandedNodeIds: '', visibleNodeIds: '' } : sent;
+  const resolved = asksGroups ? sent : { ...sent, expandedNodeIds: ALL_EXPANDED_NODES };
+  for (const p of contract.parameters || []) {
+    if (p.type === 'date' && p.required && !resolved[p.name]) resolved[p.name] = dayFromToday(0, now);
+  }
+  return resolved;
+}
+
 /** Params, limit and split mode from the request body, or the 400 answer. */
 function parseQueryRequest(rawBody, contract) {
+  if (hasReservedReportFields(rawBody)) return { error: errorResult(400, 'INVALID_BODY') };
   // JSON `null`, a number or a string is valid JSON but no request object: read it as `{}`.
   const body = rawBody && typeof rawBody === 'object' ? rawBody : {};
   const params = body.params && typeof body.params === 'object' ? body.params : {};

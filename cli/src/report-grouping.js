@@ -834,6 +834,8 @@ export function selectPeriodMode(rows, mode) {
 
 /** The `expandedNodeIds` value for "no row open": the interactive view sends it when everything is collapsed. */
 export const NO_EXPANDED_NODES = 'none';
+/** The `expandedNodeIds` value for "every group open", read by the grouped listing only (`buildRenderGroupsTree`, ETP-6942). */
+export const ALL_EXPANDED_NODES = 'all';
 
 /**
  * `expandedNodeIds` arrives as a comma-joined string. Absent or blank = not sent (the level cutoff
@@ -1122,18 +1124,9 @@ function pickVisibleNodes(rows, ids) {
 // what is on screen and what is printed cannot disagree.
 // ---------------------------------------------------------------------------
 
-/**
- * The calendar day of a SQL `date`. `pg` turns it into a Date at the server's local midnight and
- * JSON sends that in UTC, so east of UTC it reads as the day before ("2026-01-04T23:00:00.000Z" for
- * 5 January in Madrid). Rounding to the nearest UTC day gives the right day for any server offset
- * under 12 hours. A plain `yyyy-MM-dd` passes through.
- */
+/** The calendar day of a SQL `date` or `timestamp`, which report pools return as text (`reportPgTypes`, report-db.js). */
 export function sqlDateDay(raw) {
-  if (!raw) return '';
-  if (/^\d{4}-\d{2}-\d{2}$/.test(String(raw))) return String(raw);
-  const time = raw instanceof Date ? raw.getTime() : Date.parse(String(raw));
-  if (Number.isNaN(time)) return String(raw).slice(0, 10);
-  return new Date(time + 12 * 3600 * 1000).toISOString().slice(0, 10);
+  return String(raw ?? '').slice(0, 10);
 }
 
 /** One entry is one (fact_acct_group_id, day): a cost adjustment posted on two dates is two entries, each balanced. */

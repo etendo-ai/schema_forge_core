@@ -23,7 +23,7 @@ const AUTH_FEATURE_KEYS = ['onboardingAuthFeatureNoCard', 'onboardingAuthFeature
  * account sets a password. Any other error (network, server) keeps the button so the user can
  * retry: the link may still be valid.
  */
-export function LoginLinkStep({ config, loginToken, goToStep, setToken, setAccountName, onAccountChange, routeByEnvironments }) {
+export function LoginLinkStep({ config, loginToken, goToStep, setToken, setAccountName, setCapabilities, onAccountChange, routeByEnvironments }) {
   const ui = useUI();
   const apiBase = config.apiBase || '';
   const [state, setState] = useState('idle'); // 'idle' | 'entering' | 'failed' | 'invalid'
@@ -36,6 +36,9 @@ export function LoginLinkStep({ config, loginToken, goToStep, setToken, setAccou
       const data = await consumeLoginLink(fetch, apiBase, loginToken);
       if (setToken) setToken(data.csrfToken ?? null);
       if (setAccountName) setAccountName(data.account?.name || data.account?.email || null);
+      // ETP-6782 — registering opens no session any more, so this link is a new sign-up's first
+      // session and the place its per-account capabilities (ETP-5806) arrive.
+      if (setCapabilities) setCapabilities(data.capabilities ?? {});
       if (onAccountChange) onAccountChange(data.account);
       // Keeps the spinner on: routeByEnvironments ends in a navigation to the app, or on another step.
       await routeByEnvironments(data.csrfToken);
@@ -47,7 +50,7 @@ export function LoginLinkStep({ config, loginToken, goToStep, setToken, setAccou
       setError(resolveAuthErrorMessage(ui, err, 'onboardingLoginLinkInvalid'));
       setState('failed');
     }
-  }, [apiBase, loginToken, setToken, setAccountName, onAccountChange, routeByEnvironments, ui]);
+  }, [apiBase, loginToken, setToken, setAccountName, setCapabilities, onAccountChange, routeByEnvironments, ui]);
 
   const linkInvalid = state === 'invalid';
 

@@ -60,7 +60,7 @@ describe('parsePreviewArgs edge cases', () => {
     assert.equal(opts.format, 'pdf');
     assert.equal(opts.locale, 'en_US');
     assert.equal(opts.data, null);
-    assert.equal(opts.port, 5488);
+    assert.equal(opts.port, null, 'only JSREPORT_URL supplies the renderer address');
     assert.equal(opts.open, false);
   });
 

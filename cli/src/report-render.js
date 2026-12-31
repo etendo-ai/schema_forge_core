@@ -17,12 +17,11 @@ import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { existsSync } from 'node:fs';
 import { createDbPool, closePool } from './db.js';
+import { renderPrivateReport } from './jsreport-client.js';
 import { isMainModule } from './utils.js';
 import { resolveRepoRoot } from './lib/repo-root.js';
 
 const ROOT = resolveRepoRoot();
-
-const JSREPORT_PORT = parseInt(process.env.JSREPORT_PORT, 10) || 5488;
 
 // ---------------------------------------------------------------------------
 // Query execution
@@ -130,18 +129,7 @@ async function renderReport(templateContent, helpersCode, cssContent, rows, cont
     };
   }
 
-  const res = await fetch(`http://localhost:${JSREPORT_PORT}/api/report`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
-
-  if (!res.ok) {
-    const text = await res.text();
-    throw new Error(`jsreport ${res.status}: ${text.slice(0, 300)}`);
-  }
-
-  return Buffer.from(await res.arrayBuffer());
+  return (await renderPrivateReport(payload)).body;
 }
 
 // ---------------------------------------------------------------------------

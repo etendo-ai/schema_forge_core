@@ -3,6 +3,7 @@
  *
  * Handles:
  *   GET  /api/reports                       — list available reports
+ *   POST /api/reports/printables          — authorized documents and list exports
  *   POST /api/reports/:id/query             — report data as JSON (interactive view, ETP-6080)
  *   POST /api/reports/:id/render            — render via jsreport (HTML/PDF/XLSX)
  *   GET  /api/report-selectors/:type        — selector search (BP, Product, Org…)
@@ -10,7 +11,9 @@
  *
  * Config via environment variables:
  *   PORT            HTTP port (default 3001)
- *   JSREPORT_URL    jsreport base URL (default http://localhost:5488)
+ *   JSREPORT_URL       Private renderer origin (required for exports)
+ *   JSREPORT_USERNAME  Renderer service account
+ *   JSREPORT_PASSWORD  Renderer service credential
  *   ETENDO_URL      Etendo Tomcat base URL for NEO calls (default http://localhost:8080/etendo)
  *   BBDD_HOST       PostgreSQL host
  *   BBDD_PORT       PostgreSQL port (default 5432)
@@ -25,14 +28,17 @@ import { createRequire } from 'node:module';
 import { resolve, join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { registerReportHelpers, computeDocumentQrDataUrl, buildJsreportHelpersString } from '../../cli/src/report-html-helpers.js';
+import { renderPrivateReport } from '../../cli/src/jsreport-client.js';
+import { handlePrintable, sendPrintError } from '../../cli/src/report-printables.js';
+import { prepareReportRender, paginateDocuments } from '../../cli/src/report-documents.js';
 import { listReportDescriptors } from '../../cli/src/report-descriptor.js';
 import { pickLabel, pickUiStrings, buildContractLabels } from '../../cli/src/report-i18n.js';
 import { resolveGrouping, buildNestedGroups, buildRenderAccountTree, buildRenderChartTree, buildRenderJournal, buildRenderLedger, buildRenderTaxes } from '../../cli/src/report-grouping.js';
 import { applyPlaceholders } from '../../cli/src/report-sql.js';
 import { filterAndTransformParams } from '../../cli/src/report-filters.js';
 import { hydrateDocumentBranding, resolveCompanyLogoDataUrl } from '../../cli/src/report-branding.js';
-import { resolveReportSession, reportAuthErrorBody, assertReportOrgAccess, assertReportAccess, createAuthCache } from '../../cli/src/report-auth.js';
-import { handleReportQuery, runReportSql, isChartTreeRender, isGroupsTreeRender, reportAccessId, reportContractPath, reportRenderErrorBody, invalidDateParam } from '../../cli/src/report-query.js';
+import { resolveReportSession, reportAuthErrorBody, assertReportOrgAccess, assertReportAccess, assertSelectorAccess, createAuthCache } from '../../cli/src/report-auth.js';
+import { handleReportQuery, runReportSql, isChartTreeRender, isGroupsTreeRender, reportAccessId, reportRenderErrorBody, invalidDateParam, resolveRenderParams } from '../../cli/src/report-query.js';
 import { buildRenderGroupsTree, groupsTemplateFile } from '../../cli/src/report-groups.js';
 import { xlsxSheetOptionsFor, applyXlsxSheetOptions } from '../../cli/src/xlsx-sheet-options.js';
 import { getSharedPool, withReportClient, closeSharedPool, abortOnClose, getRenderStatementTimeoutMs } from '../../cli/src/report-db.js';
@@ -54,7 +60,6 @@ const UTF8_BOM = Buffer.from([0xef, 0xbb, 0xbf]);
 function withCsvBom(format, body) {
   return format === 'csv' ? Buffer.concat([UTF8_BOM, body]) : body;
 }
-const JSREPORT_URL = process.env.JSREPORT_URL || 'http://localhost:5488';
 const ETENDO_URL = process.env.ETENDO_URL || 'http://localhost:8080/etendo';
 
 /** ETP-6601: `/query` and `/render` share it; the selectors still ask Etendo every time. */
@@ -62,6 +67,7 @@ const authCache = createAuthCache();
 
 const ARTIFACTS_DIR = resolve(__dirname, '../../artifacts');
 const ROOT = resolve(ARTIFACTS_DIR, '..');
+const loadTemplates = () => import('../../templates/reports/printables.js');
 const REPORT_PARTIALS_DIR = resolve(ROOT, 'templates', 'reports');
 
 // `{{> document-branding}}` string-replace expansion (ETP-4998 / ETP-5013
@@ -158,8 +164,8 @@ async function fetchReportData(reportId, { limit, session, params = {}, locale, 
   const contractPath = join(ARTIFACTS_DIR, reportId, 'report-contract.json');
   const contract = JSON.parse(readFileSync(contractPath, 'utf8'));
 
-  // NEO API path. ETP-6417: the interactive view's grouped export (`tree: 'groups'` + its expanded nodes) reads the
-  // contract's SQL instead, so the dynamic export equals the screen; the old viewer keeps this path untouched.
+  // NEO API path. ETP-6417: a grouped listing (`tree: 'groups'`) reads the contract's SQL instead, so the export equals
+  // the dynamic view; only the classic viewer keeps this path (ETP-6942, `resolveRenderParams`).
   if (contract.neo?.endpoint && !isGroupsTreeRender(contract, params)) {
     const neoUrl = `${ETENDO_URL}${contract.neo.endpoint}`;
     const neoBody = { ...contract.neo.body, ...params };
@@ -440,7 +446,6 @@ function fixedError(code) {
   return { error: code, code };
 }
 const INTERNAL_ERROR_BODY = fixedError('INTERNAL_ERROR');
-const INVALID_BODY_RESPONSE = { error: 'Invalid JSON body', code: 'INVALID_BODY' };
 
 /** POST /api/reports/:id/query — JSON data for the interactive view (ETP-6080). */
 async function queryReport(queryMatch, req, res) {
@@ -448,7 +453,7 @@ async function queryReport(queryMatch, req, res) {
   try {
     body = JSON.parse((await readBody(req)) || '{}');
   } catch {
-    await json(res, 400, INVALID_BODY_RESPONSE);
+    await json(res, 400, { error: 'Invalid JSON body', code: 'INVALID_BODY' });
     return;
   }
   // ETP-6146: cancel the running SQL when the browser aborts (a newer filter change).
@@ -499,27 +504,10 @@ async function finalizeRenderedBody(format, body, contract, templateFile) {
 }
 
 /**
- * ETP-6783: the request side of /render, after the session check. Only a deployed report renders (404), and the
- * body is read after it, so an anonymous caller learns nothing about ids and a malformed body never beats a 401.
- * Answers the error itself and returns null, or returns the parsed body.
- */
-async function readRenderRequest(reportId, req, res) {
-  if (!reportContractPath(ARTIFACTS_DIR, reportId)) {
-    await json(res, 404, fixedError('REPORT_NOT_FOUND'));
-    return null;
-  }
-  let body = null;
-  try {
-    body = JSON.parse((await readBody(req)) || '{}');
-  } catch { /* answered below */ }
-  if (body && typeof body === 'object') return body;
-  await json(res, 400, INVALID_BODY_RESPONSE);
-  return null;
-}
-
-/**
- * The front of /render: the session and the report access first, then the request (readRenderRequest).
- * Answers the error itself and returns null, or returns { session, parsed }.
+ * The front of /render: the session and the report access first, then the request (prepareReportRender: only a
+ * deployed report renders, and the body is read after the session check, so an anonymous caller learns nothing
+ * about ids and a malformed body never beats a 401, ETP-6783).
+ * Answers the error itself and returns null, or returns { session, request, timings }.
  */
 async function openRenderRequest(reportId, req, res) {
   // ETP-5460: resolve identity from the session cookie BEFORE any report
@@ -539,8 +527,13 @@ async function openRenderRequest(reportId, req, res) {
     return null;
   }
   addTiming(timings, 'auth', authStart);
-  const parsed = await readRenderRequest(reportId, req, res);
-  return parsed ? { session, parsed, timings } : null;
+  try {
+    const request = await prepareReportRender(req, reportId, { session, artifactsDir: ARTIFACTS_DIR, etendoBase: ETENDO_URL });
+    return { session, request, timings };
+  } catch (e) {
+    sendPrintError(res, e);
+    return null;
+  }
 }
 
 async function renderReport(renderMatch, req, res) {
@@ -548,9 +541,10 @@ async function renderReport(renderMatch, req, res) {
 
   const opened = await openRenderRequest(reportId, req, res);
   if (!opened) return;
-  const { session, parsed, timings } = opened;
+  const { session, request, timings } = opened;
   // `dynamicLabels` (ETP-6618): an interactive view's export names its filters as the panel does (report-filters.js).
-  const { format = 'html', limit, params = {}, locale = 'en_US', dynamicLabels = false } = parsed;
+  const { format = 'html', limit, params: sentParams = {}, locale = 'en_US', dynamicLabels = false } = request;
+  const params = resolveRenderParams(ARTIFACTS_DIR, reportId, sentParams);
 
   const denied = await timed(timings, 'org', () => checkRenderOrgAccess(reportId, session, params));
   if (denied) {
@@ -671,19 +665,12 @@ async function renderReport(renderMatch, req, res) {
       };
     }
 
-    const jsRes = await fetch(`${JSREPORT_URL}/api/report`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
+    await paginateDocuments(payload, request.documentIds, {
+      loadTemplates,
+      fetchDocument: documentId => fetchReportData(reportId, { session, params: { documentId }, locale, format }),
+      computeQr: header => computeDocumentQrDataUrl(header, { qrcode: _require('qrcode') }),
     });
-
-    if (!jsRes.ok) {
-      const text = await jsRes.text();
-      throw new Error(`jsreport ${jsRes.status}: ${text.slice(0, 200)}`);
-    }
-
-    const contentType = jsRes.headers.get('content-type') || 'text/html';
-    const body = Buffer.from(await jsRes.arrayBuffer());
+    const { contentType, body } = await renderPrivateReport(payload);
     // ETP-6711: an Excel whose template opts in (contract.xlsxSheet) gets a frozen header row and an autofilter.
     const xlsxTemplateFile = xlsxTemplateName(perFormatTemplatePath, templatePath, perFormatTemplateFile);
     const buffer = await finalizeRenderedBody(format, body, contract, xlsxTemplateFile);
@@ -702,6 +689,15 @@ async function handleRequest(req, res) {
   const url = new URL(req.url, `http://localhost`);
   const path = url.pathname;
   const method = req.method;
+
+  if (path === '/api/reports/printables') {
+    await handlePrintable(req, res, {
+      etendoBase: ETENDO_URL, artifactsDir: ARTIFACTS_DIR,
+      getSeparators: getReportCurrencySeparators,
+      loadTemplates,
+    });
+    return;
+  }
 
   // CORS for same-origin calls from the SPA
   res.setHeader('Access-Control-Allow-Origin', '*');
@@ -763,7 +759,6 @@ const server = http.createServer(async (req, res) => {
 
 server.listen(PORT, () => {
   console.log(`[report-server] Listening on :${PORT}`);
-  console.log(`[report-server] JSREPORT_URL=${JSREPORT_URL}`);
   console.log(`[report-server] ETENDO_URL=${ETENDO_URL}`);
   console.log(`[report-server] ARTIFACTS_DIR=${ARTIFACTS_DIR}`);
 });
@@ -823,6 +818,7 @@ async function fetchReportSelectors(selectorMatch, url, req, res) {
   let session;
   try {
     session = await resolveReportSession(req.headers, { method: req.method, etendoBase: ETENDO_URL });
+    await assertSelectorAccess(session, type, { etendoBase: ETENDO_URL });
   } catch (e) {
     const { status, body } = reportAuthErrorBody(e);
     await json(res, status, body);

@@ -4,7 +4,66 @@ import {
   buildJsreportPayload,
   resolveTemplateFiles,
   parsePreviewArgs,
+  renderReport,
 } from '../src/report-preview.js';
+
+describe('renderReport service boundary', () => {
+  const config = { JSREPORT_URL: 'http://jsreport:5488', JSREPORT_USERNAME: 'service', JSREPORT_PASSWORD: 'fixture' };
+  const payload = { template: { recipe: 'html' }, data: { title: 'Fixture' } };
+
+  it('fails closed before sending any document when renderer credentials are missing', async (t) => {
+    const request = t.mock.method(globalThis, 'fetch', async () => new Response('fixture'));
+    await assert.rejects(renderReport({ data: { title: 'Fixture' } }, {
+      JSREPORT_URL: 'http://jsreport:5488',
+    }), /not configured/);
+    assert.equal(request.mock.callCount(), 0);
+  });
+
+  it('rejects non-private and ambiguous origins without issuing requests or disclosing the configuration', async (t) => {
+    const request = t.mock.method(globalThis, 'fetch', async () => new Response('fixture'));
+    const origins = [
+      '', 'not-an-origin', 'https://app.example.com/jsreport', 'https://app.example.com',
+      'http://jsreport:5488/public', 'http://jsreport:5488?query', 'http://jsreport:5488#fragment',
+      'http://user:password@jsreport', 'file:///tmp/file', 'http://127.1', 'http://[2001:db8::2]', 'http://192.0.2.1',
+    ];
+    for (const JSREPORT_URL of origins) {
+      await assert.rejects(renderReport(payload, { ...config, JSREPORT_URL }), {
+        message: 'Private report renderer is not configured',
+      });
+    }
+    assert.equal(request.mock.callCount(), 0);
+  });
+
+  it('uses only the configured service identity and refuses redirects', async (t) => {
+    const request = t.mock.method(globalThis, 'fetch', async () => new Response('fixture'));
+    const origins = [
+      'http://jsreport:5488', 'http://127.0.0.1:5488', 'https://reports.cluster.internal',
+      'https://reports.local', 'http://10.0.0.7:5488', 'http://172.16.0.10', 'http://192.168.0.1',
+      'http://[::1]:5488', 'https://[fd00::2]',
+    ];
+    for (const JSREPORT_URL of origins) {
+      assert.equal((await renderReport(payload, { ...config, JSREPORT_URL })).toString(), 'fixture');
+      const [url, options] = request.mock.calls.at(-1).arguments;
+      assert.equal(url, JSREPORT_URL + '/api/report');
+      assert.equal(options.redirect, 'error');
+      assert.deepEqual(options.headers, {
+        'Content-Type': 'application/json', Authorization: 'Basic ' + Buffer.from('service:fixture').toString('base64'),
+      });
+      assert.equal(options.body, JSON.stringify(payload));
+    }
+  });
+
+  it('discards error bodies, rejects bad binary signatures and sanitizes transport exceptions', async (t) => {
+    const request = t.mock.method(globalThis, 'fetch', async () => new Response('private detail', { status: 403 }));
+    await assert.rejects(renderReport(payload, config), { message: 'Report rendering unavailable' });
+    request.mock.mockImplementation(async () => new Response('private detail'));
+    for (const recipe of ['chrome-pdf', 'html-to-xlsx']) {
+      await assert.rejects(renderReport({ template: { recipe } }, config), { message: 'Report rendering unavailable' });
+    }
+    request.mock.mockImplementation(async () => { throw new Error('private detail'); });
+    await assert.rejects(renderReport(payload, config), { message: 'Report rendering unavailable' });
+  });
+});
 
 function sampleContract() {
   return {

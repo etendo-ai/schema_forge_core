@@ -377,19 +377,20 @@ deploy: ## Deprecated: use the dedicated UI container; set LEGACY_DEPLOY=1 to ru
 # --- Report Server ---
 
 JSREPORT_COMPOSE_DIR := ../modules/com.etendoerp.go/compose
+JSREPORT_LOCAL := docker compose -f com.etendoerp.go.yml -f jsreport-local.yaml
 SCHEMA_FORGE_ABS := $(shell realpath .)
 
 report-build: ## Build jsreport Docker image (required before first resources.up)
 	cd $(JSREPORT_COMPOSE_DIR) && docker build -t etendo-jsreport:latest .
 
 report-serve: ## Start jsreport Docker container (run report-build first)
-	cd $(JSREPORT_COMPOSE_DIR) && SCHEMA_FORGE_DIR=$(SCHEMA_FORGE_ABS) docker compose -f com.etendoerp.go.yml up
+	cd $(JSREPORT_COMPOSE_DIR) && SCHEMA_FORGE_DIR=$(SCHEMA_FORGE_ABS) $(JSREPORT_LOCAL) up jsreport
 
 report-serve-detach: ## Start jsreport in background (run report-build first)
-	cd $(JSREPORT_COMPOSE_DIR) && SCHEMA_FORGE_DIR=$(SCHEMA_FORGE_ABS) docker compose -f com.etendoerp.go.yml up -d
+	cd $(JSREPORT_COMPOSE_DIR) && SCHEMA_FORGE_DIR=$(SCHEMA_FORGE_ABS) $(JSREPORT_LOCAL) up -d jsreport
 
 report-stop: ## Stop jsreport Docker container
-	cd $(JSREPORT_COMPOSE_DIR) && docker compose -f com.etendoerp.go.yml down
+	cd $(JSREPORT_COMPOSE_DIR) && SCHEMA_FORGE_DIR=$(SCHEMA_FORGE_ABS) $(JSREPORT_LOCAL) stop jsreport
 
 report-preview: ## Preview Business Partner listing report
 	node cli/src/report-preview.js --artifact business-partner --report listing
