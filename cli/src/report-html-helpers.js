@@ -329,7 +329,19 @@ export function createReportHelpers({ numberFormat } = {}) {
     var range = tuple && tuple.split('|')[mode === 'sly' ? 1 : 2];
     var ends = range ? range.split('..') : [];
     if (ends.length !== 2) return '';
-    if (idx !== 0 && (columns === 'month' || columns === 'quarter')) return periodLabel({ idx: 1, dateFrom: ends[0] }, columns, locale);
+    if (idx !== 0 && (columns === 'month' || columns === 'quarter')) {
+      // ETP-6995: "*" when the compared range ends before its month (quarter) does, or the bucket starts inside one.
+      // A balance at a date (bucket 0 compares one day against a longer range) ignores where the bucket starts.
+      // shortcut: a P&L over exactly 28-29 Feb of a leap year and a one-day balance read wrong.
+      var span = columns === 'quarter' ? 3 : 1;
+      var starts = function(d) { return d.getUTCDate() === 1 && d.getUTCMonth() % span === 0; };
+      var whole = String(periodsParam).split(',')[0].split('|');
+      var now = whole[0].split('..');
+      var sly = String(whole[1]).split('..');
+      var atDate = sly[0] === sly[1] && now[0] !== now[1];
+      var partial = !((atDate || starts(new Date(tuple.split('..')[0]))) && starts(new Date(Date.parse(ends[1]) + 86400000)));
+      return periodLabel({ idx: 1, dateFrom: ends[0], partial: partial }, columns, locale);
+    }
     return formatDateLocale(ends[0], locale) + ' \u2013 ' + formatDateLocale(ends[1], locale);
   }
 
@@ -793,7 +805,16 @@ const JSREPORT_HELPER_SOURCES = {
   var range = tuple && tuple.split('|')[mode === 'sly' ? 1 : 2];
   var ends = range ? range.split('..') : [];
   if (ends.length !== 2) return '';
-  if (idx !== 0 && (columns === 'month' || columns === 'quarter')) return periodLabel({ idx: 1, dateFrom: ends[0] }, columns, locale);
+  if (idx !== 0 && (columns === 'month' || columns === 'quarter')) {
+    var span = columns === 'quarter' ? 3 : 1;
+    var starts = function(d) { return d.getUTCDate() === 1 && d.getUTCMonth() % span === 0; };
+    var whole = String(periodsParam).split(',')[0].split('|');
+    var now = whole[0].split('..');
+    var sly = String(whole[1]).split('..');
+    var atDate = sly[0] === sly[1] && now[0] !== now[1];
+    var partial = !((atDate || starts(new Date(tuple.split('..')[0]))) && starts(new Date(Date.parse(ends[1]) + 86400000)));
+    return periodLabel({ idx: 1, dateFrom: ends[0], partial: partial }, columns, locale);
+  }
   return formatDateLocale(ends[0], locale) + ' \\u2013 ' + formatDateLocale(ends[1], locale);
 }`,
   periodComparedHeader: `function periodComparedHeader(caption, periodsParam, idx, mode, columns, locale) {
