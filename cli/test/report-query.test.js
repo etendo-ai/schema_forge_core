@@ -11,11 +11,14 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { handleReportQuery, buildQueryResponse, runReportSql, isChartTreeRender, isGroupsTree, isGroupsTreeRender, reportAccessId, invalidDateParam, isCalendarDay, resolveRenderParams } from '../src/report-query.js';
+import { handleReportQuery, buildQueryResponse, runReportSql, isChartTreeRender, isGroupsTree, isGroupsTreeRender, reportAccessId, reportContractPath, reportRenderErrorBody, invalidDateParam, isCalendarDay, resolveRenderParams } from '../src/report-query.js';
 import { buildAccountReportTree, ELEMENT_LEVEL_RANK } from '../src/report-grouping.js';
 import { buildRenderGroupsTree } from '../src/report-groups.js';
 import { createAuthCache } from '../src/report-auth.js';
-import { maxPeriodBucketsFor } from '../src/report-periods.js';
+import { maxPeriodBucketsFor, ReportPeriodsError } from '../src/report-periods.js';
+import { ReportTimeoutError } from '../src/report-db.js';
+import { reportUpstreamError } from '../src/report-upstream.js';
+import { ReportRendererError } from '../src/jsreport-client.js';
 
 const COOKIE = '__Host-go_session=abc';
 const CSRF = 'csrf-ok';
@@ -1088,5 +1091,49 @@ describe('invalidDateParam — contract-driven date validation (ETP-6417)', () =
     assert.equal(invalidDateParam(contract, { asOf: '2026-12-03' }, now).body.code, 'FUTURE_DATE');
     assert.equal(invalidDateParam(contract, { asOf: '2026-12-02' }, now), null);
     assert.equal(invalidDateParam(contract, { asOf: '2026-12-01' }, now), null);
+  });
+});
+
+describe('reportContractPath (ETP-6783)', () => {
+  let dir;
+  before(() => {
+    dir = mkdtempSync(join(tmpdir(), 'rq-contract-'));
+    mkdirSync(join(dir, 'aging'));
+    writeFileSync(join(dir, 'aging', 'report-contract.json'), '{}');
+    mkdirSync(join(dir, 'sales-invoice')); // a window artifact: no report contract
+  });
+  after(() => rmSync(dir, { recursive: true, force: true }));
+
+  it('gives the contract path of a deployed report', () => {
+    assert.equal(reportContractPath(dir, 'aging'), join(dir, 'aging', 'report-contract.json'));
+  });
+
+  it('gives null for an id that is not a deployed report', () => {
+    for (const id of ['sales-invoice', 'nope', '../etc', '%2e%2e', '..', 'a/b', '', undefined, null, 42]) {
+      assert.equal(reportContractPath(dir, id), null, String(id));
+    }
+  });
+});
+
+describe('reportRenderErrorBody (ETP-6783)', () => {
+  it('never carries the text of an unexpected failure (paths, SQL)', () => {
+    const { status, body } = reportRenderErrorBody(new Error('ENOENT: no such file or directory, open \'/app/artifacts/x/report-contract.json\''));
+    assert.equal(status, 500);
+    assert.deepEqual(body, { error: 'RENDER_FAILED', code: 'RENDER_FAILED' });
+    assert.doesNotMatch(JSON.stringify(body), /\/app\/|ENOENT/);
+  });
+
+  it('keeps the answer of the failures the caller can act on', () => {
+    assert.deepEqual(reportRenderErrorBody(new ReportPeriodsError('INVALID_PERIODS', 'bad periods')), { status: 400, body: { error: 'bad periods', code: 'INVALID_PERIODS' } });
+    assert.deepEqual(reportRenderErrorBody(new ReportTimeoutError()), { status: 504, body: { error: 'REPORT_TIMEOUT', code: 'REPORT_TIMEOUT' } });
+    const refused = reportRenderErrorBody(reportUpstreamError(400, JSON.stringify({ error: 'organization_not_resolved' })));
+    assert.equal(refused.status, 400);
+    assert.equal(refused.body.code, 'organization_not_resolved');
+    assert.equal(reportRenderErrorBody(reportUpstreamError(500, 'boom')).status, 502);
+    assert.deepEqual(reportRenderErrorBody(new ReportRendererError('jsreport down')), { status: 502, body: { error: 'REPORT_RENDER_FAILED', code: 'REPORT_RENDER_FAILED' } });
+  });
+
+  it('handles a non-Error throw', () => {
+    assert.equal(reportRenderErrorBody(undefined).body.code, 'RENDER_FAILED');
   });
 });

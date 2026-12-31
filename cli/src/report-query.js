@@ -21,6 +21,8 @@ import { ALL_EXPANDED_NODES, buildAccountReportTree, buildChartAccountTree, pars
 import { buildGroupsQueryAnswer } from './report-groups.js';
 import { assertNoPeriodsToken, buildPeriodValues, comparedPeriodsFor, substitutePeriods, hasPeriods, hullParams, SCREEN_MAX_BUCKETS } from './report-periods.js';
 import { withReportClient, acquireTenantSlot, isStatementTimeout, ReportTimeoutError, ReportCancelledError } from './report-db.js';
+import { reportUpstreamErrorBody } from './report-upstream.js';
+import { ReportRendererError } from './jsreport-client.js';
 import { addTiming, timed } from './report-http.js';
 import { resolveReportSession, reportAuthErrorBody, assertReportOrgAccess, assertReportAccess, accessCheckSession } from './report-auth.js';
 
@@ -227,13 +229,39 @@ export function buildQueryResponse(contract, params, { rows, openingRows, operan
 
 /** A report's contract, or null when the id has no readable one. */
 function readContract(artifactsDir, reportId) {
-  const contractPath = REPORT_ID_SHAPE.test(reportId || '') && join(artifactsDir, reportId, 'report-contract.json');
-  if (!contractPath || !existsSync(contractPath)) return null;
+  const contractPath = reportContractPath(artifactsDir, reportId);
+  if (!contractPath) return null;
   try {
     return JSON.parse(readFileSync(contractPath, 'utf8'));
   } catch {
     return null;
   }
+}
+
+/**
+ * ETP-6783: the path of a report's `report-contract.json`, or null when `reportId` is not a deployed report.
+ * The id must have the shape of a report id (no `.`, `/`, `%`) AND its contract must exist, so the contracts
+ * shipped in the image are the allow-list: an id that is only a window artifact (`sales-invoice`) is unknown,
+ * and no read ever fails with an `ENOENT` whose message carries a server path.
+ */
+export function reportContractPath(artifactsDir, reportId) {
+  if (typeof reportId !== 'string' || !REPORT_ID_SHAPE.test(reportId)) return null;
+  const contractPath = join(artifactsDir, reportId, 'report-contract.json');
+  return existsSync(contractPath) ? contractPath : null;
+}
+
+/**
+ * ETP-6783: `{ status, body }` of the HTTP answer for a failed /render. The failures the caller can act on keep
+ * their status and message (a bad `periods` value, a timeout, NEO's refusal), a renderer failure is
+ * `502 REPORT_RENDER_FAILED`; anything else is a fixed `500 RENDER_FAILED` with no server text (paths, SQL,
+ * stack). The caller logs the cause.
+ */
+export function reportRenderErrorBody(e) {
+  if (e?.name === 'ReportPeriodsError') return { status: e.status, body: { error: e.message, code: e.code } };
+  if (e instanceof ReportTimeoutError) return errorResult(504, 'REPORT_TIMEOUT');
+  if (e?.name === 'ReportUpstreamError') return reportUpstreamErrorBody(e);
+  if (e instanceof ReportRendererError) return errorResult(502, 'REPORT_RENDER_FAILED');
+  return errorResult(500, 'RENDER_FAILED');
 }
 
 /**
@@ -249,8 +277,8 @@ export function reportAccessId(artifactsDir, reportId) {
 
 /** The report's SQL contract, or the error answer when it cannot be queried. */
 function loadQueryContract(artifactsDir, reportId) {
-  const contractPath = REPORT_ID_SHAPE.test(reportId || '') && join(artifactsDir, reportId, 'report-contract.json');
-  if (!contractPath || !existsSync(contractPath)) return { error: errorResult(404, 'REPORT_NOT_FOUND') };
+  const contractPath = reportContractPath(artifactsDir, reportId);
+  if (!contractPath) return { error: errorResult(404, 'REPORT_NOT_FOUND') };
   let contract;
   try {
     contract = JSON.parse(readFileSync(contractPath, 'utf8'));
