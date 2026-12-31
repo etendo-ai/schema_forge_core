@@ -17,7 +17,7 @@ import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { applyPlaceholders } from './report-sql.js';
 import { hasReservedReportFields } from './printable-request.js';
-import { ALL_EXPANDED_NODES, buildAccountReportTree, buildChartAccountTree, parseExpandedNodeIds, buildPeriodAccountTree, buildPeriodCell, addVariation, accountSignMultiplier, cleanAmount, resultSplit, resultFields, resultMeta, balanceFields, unmappedAccounts, hasResult } from './report-grouping.js';
+import { ALL_EXPANDED_NODES, buildAccountReportTree, buildChartAccountTree, parseExpandedNodeIds, buildPeriodAccountTree, buildPeriodCell, toJournalEntries, addVariation, accountSignMultiplier, cleanAmount, resultSplit, resultFields, resultMeta, balanceFields, unmappedAccounts, hasResult } from './report-grouping.js';
 import { buildGroupsQueryAnswer } from './report-groups.js';
 import { assertNoPeriodsToken, buildPeriodValues, comparedPeriodsFor, substitutePeriods, hasPeriods, hullParams, SCREEN_MAX_BUCKETS } from './report-periods.js';
 import { withReportClient, acquireTenantSlot, isStatementTimeout, ReportTimeoutError, ReportCancelledError } from './report-db.js';
@@ -44,6 +44,8 @@ export const isGroupsTree = (contract) => contract?.tree === 'groups' && Boolean
  */
 export const isGroupsTreeRender = (contract, params) => isGroupsTree(contract)
   && (parseExpandedNodeIds(params?.expandedNodeIds) !== undefined || parseExpandedNodeIds(params?.visibleNodeIds) !== undefined);
+/** ETP-6932: above this many journal lines a view that sends `fold: true` gets entry headers only. Same as the SPA's `NARROW_MAX_ROWS`: up to it the browser filters the lines itself. */
+export const FOLD_MIN_ROWS = 20000;
 const SPLIT_DIMENSIONS = new Set(['org', 'bpartner', 'product']);
 
 /** A row cap goes into the SQL text, so only a positive safe integer is one. */
@@ -190,9 +192,10 @@ const publicPeriod = ({ idx, dateFrom, dateTo, partial }) => ({ idx, dateFrom, d
 /**
  * Shapes the JSON answer. An account-tree report returns EVERY level (the
  * view folds on screen; `accountLevel` is only its initial expansion), with
- * variation; a listing report returns its rows as they come.
+ * variation; a listing report returns its rows as they come, or a long journal
+ * its entries without lines when the request sends `fold` (ETP-6932).
  */
-export function buildQueryResponse(contract, params, { rows, openingRows, operandRows, periodRows, periodSpec, locale }) {
+export function buildQueryResponse(contract, params, { rows, openingRows, operandRows, periodRows, periodSpec, locale, fold = false }) {
   if (isChartTree(contract)) {
     // ETP-6084: the chart-of-accounts tree with 4 amounts per row, totals and the balance check.
     const periods = periodSpec?.periods;
@@ -223,6 +226,9 @@ export function buildQueryResponse(contract, params, { rows, openingRows, operan
     });
     const compare = params.compareTo === 'true';
     return { kind: 'tree', rows: addVariation(tree, { compare, trend: contract.trend === 'result' }), ...balanceFields(contract, tree, { compare }) };
+  }
+  if (fold && contract.body === 'entries' && rows.length > FOLD_MIN_ROWS) {
+    return { kind: 'entries', entries: toJournalEntries(rows).map(({ lines, ...entry }) => entry) };
   }
   return { kind: 'rows', rows, openingRows };
 }
@@ -368,7 +374,7 @@ function parseQueryRequest(rawBody, contract) {
   if (isSplit && (!contract.sql.splitQuery || !SPLIT_DIMENSIONS.has(params.splitBy) || !params.splitNodeId)) {
     return { error: errorResult(400, 'SPLIT_NOT_SUPPORTED') };
   }
-  return { params, limit, isSplit };
+  return { params, limit, isSplit, fold: body.fold === true };
 }
 
 /** The report's contract and the request's params, limit and split mode, or the first 400 / 404 / 500 answer (contract, request shape, dates). */
@@ -390,7 +396,7 @@ function prepareQueryRequest(artifactsDir, reportId, body) {
  * @param {string} req.reportId      from the route match
  * @param {object} req.headers       incoming request headers (cookie, CSRF)
  * @param {string} req.method
- * @param {object} req.body          parsed JSON: { params, locale, limit }
+ * @param {object} req.body          parsed JSON: { params, locale, limit, fold }
  * @param {object} deps
  * @param {string} deps.artifactsDir where `<reportId>/report-contract.json` lives
  * @param {string} deps.etendoBase   for the session lookup
@@ -424,7 +430,7 @@ export async function handleReportQuery({ reportId, headers, method, body = {} }
     addTiming(timings, 'auth', authStart);
   }
 
-  const { contract, params, limit, isSplit, error: requestError } = prepareQueryRequest(artifactsDir, reportId, body);
+  const { contract, params, limit, isSplit, fold, error: requestError } = prepareQueryRequest(artifactsDir, reportId, body);
   if (requestError) return requestError;
 
   // Every failure from here on (no DB config, DB down, bad SQL) is an answer,
@@ -442,7 +448,7 @@ export async function handleReportQuery({ reportId, headers, method, body = {} }
         return { status: 200, body: Array.isArray(split) ? { kind: 'split', rows: split } : { kind: 'split', ...split } };
       }
       const result = await timed(timings, 'sql', () => runReportSql(db, contract, { ...ctx, limit, chartTree: isChartTree(contract) }));
-      const answer = await timed(timings, 'serialize', () => buildQueryResponse(contract, params, { ...result, locale: body.locale }));
+      const answer = await timed(timings, 'serialize', () => buildQueryResponse(contract, params, { ...result, locale: body.locale, fold }));
       return { status: 200, body: answer };
     };
     if (sharedPool) {
