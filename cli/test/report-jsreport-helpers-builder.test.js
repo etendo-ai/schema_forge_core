@@ -791,3 +791,58 @@ describe('buildJsreportHelpersString — formatDate reads a SQL timestamp text a
     assert.equal(formatDate('0031-05-12 00:00:00'), '12/05/0031');
   });
 });
+
+// ETP-6995: a Comparado month / quarter carries "*" when the compared range does not cover it whole.
+describe('periodCompared — "*" on a cut compared period, live and emitted (ETP-6995)', () => {
+  const live = createReportHelpers();
+  const emitted = evalBuiltHelpers(buildJsreportHelpersString(), ['periodCompared']);
+  const RANGE = '2026-01-01..2026-12-31|2025-01-01..2025-12-31|2025-01-01..2025-12-31';
+  // Bucket 0 of a balance at a date (the Balance Sheet): compared with single days.
+  const BALANCE = '2026-01-01..2026-12-31|2025-12-31..2025-12-31|2025-12-31..2025-12-31';
+  const check = (cur, sly, prev, columns, expectedSly, expectedPrev, range = RANGE) => {
+    const param = `${range},${cur}|${sly}|${prev}`;
+    for (const helpers of [live, emitted]) {
+      assert.equal(helpers.periodCompared(param, 1, 'sly', columns, 'es_ES'), expectedSly);
+      assert.equal(helpers.periodCompared(param, 1, 'prev', columns, 'es_ES'), expectedPrev);
+    }
+  };
+
+  it('current and compared both cut', () => {
+    check('2026-12-01..2026-12-28', '2025-12-01..2025-12-28', '2026-11-01..2026-11-28', 'month', 'dic 25*', 'nov 26*');
+    check('2026-10-01..2026-12-28', '2025-10-01..2025-12-28', '2026-07-01..2026-09-28', 'quarter', 'T4 25*', 'T3 26*');
+  });
+
+  it('a cut current period compared with a whole one has no "*"', () => {
+    check('2026-03-01..2026-03-30', '2025-03-01..2025-03-30', '2026-02-01..2026-02-28', 'month', 'mar 25*', 'feb 26');
+    check('2026-10-01..2026-12-30', '2025-10-01..2025-12-30', '2026-07-01..2026-09-30', 'quarter', 'T4 25*', 'T3 26');
+  });
+
+  it('a range starting mid-month / mid-quarter cuts the compared start too', () => {
+    check('2026-07-15..2026-07-31', '2025-07-15..2025-07-31', '2026-06-15..2026-06-30', 'month', 'jul 25*', 'jun 26*');
+    check('2026-08-01..2026-09-30', '2025-08-01..2025-09-30', '2026-05-01..2026-06-30', 'quarter', 'T3 25*', 'T2 26*');
+  });
+
+  it('a balance at a date (one-day range): a month end is whole, a mid-month fiscal close is not', () => {
+    check('2026-04-01..2026-04-30', '2025-04-30..2025-04-30', '2026-04-05..2026-04-05', 'month', 'abr 25', 'abr 26*', BALANCE);
+    check('2026-04-01..2026-06-30', '2025-06-30..2025-06-30', '2026-05-31..2026-05-31', 'quarter', 'T2 25', 'T2 26*', BALANCE);
+    check('2026-09-01..2026-09-20', '2025-09-20..2025-09-20', '2025-12-31..2025-12-31', 'month', 'sep 25*', 'dic 25', BALANCE);
+  });
+
+  it('a balance does not care where its bucket starts', () => {
+    check('2026-07-15..2026-07-31', '2025-07-31..2025-07-31', '2025-12-31..2025-12-31', 'month', 'jul 25', 'dic 25', BALANCE);
+    check('2026-08-15..2026-09-30', '2025-09-30..2025-09-30', '2025-12-31..2025-12-31', 'quarter', 'T3 25', 'T4 25', BALANCE);
+  });
+
+  it('a P&L compared with one clamped day is not a balance: the mid-month start still counts', () => {
+    const from28 = '2026-03-28..2026-03-30|2025-03-28..2025-03-30|2026-02-25..2026-02-27';
+    check('2026-03-28..2026-03-30', '2025-03-28..2025-03-30', '2026-02-28..2026-02-28', 'month', 'mar 25*', 'feb 26*', from28);
+  });
+
+  it('the range and Total mode keep their dates, with no "*"', () => {
+    const param = '2026-07-15..2026-12-28|2025-07-15..2025-12-28|2026-01-30..2026-07-14';
+    for (const helpers of [live, emitted]) {
+      assert.equal(helpers.periodCompared(param, 0, 'sly', 'month', 'es_ES'), '15/07/2025 \u2013 28/12/2025');
+      assert.equal(helpers.periodCompared(param, 0, 'sly', 'total', 'es_ES'), '15/07/2025 \u2013 28/12/2025');
+    }
+  });
+});
