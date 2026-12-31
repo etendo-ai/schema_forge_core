@@ -628,7 +628,8 @@ describe('server.js — period columns wiring (ETP-6239)', () => {
   });
 
   it('answers a ReportPeriodsError as its own status and code, not 500', () => {
-    assert.match(SERVER_SRC, /e\?\.name === 'ReportPeriodsError'\) await json\(res, e\.status, \{ error: e\.message, code: e\.code \}\)/);
+    // ETP-6783: the mapping moved to the shared reportRenderErrorBody (unit-tested in cli/test/report-query.test.js).
+    assert.match(SERVER_SRC, /function respondRenderError\([\s\S]*?reportRenderErrorBody\(e\)/);
   });
 });
 

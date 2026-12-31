@@ -28,7 +28,7 @@ import { createRequire } from 'node:module';
 import { resolve, join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { registerReportHelpers, computeDocumentQrDataUrl, buildJsreportHelpersString } from '../../cli/src/report-html-helpers.js';
-import { ReportRendererError, renderPrivateReport } from '../../cli/src/jsreport-client.js';
+import { renderPrivateReport } from '../../cli/src/jsreport-client.js';
 import { handlePrintable, sendPrintError } from '../../cli/src/report-printables.js';
 import { prepareReportRender, paginateDocuments } from '../../cli/src/report-documents.js';
 import { listReportDescriptors } from '../../cli/src/report-descriptor.js';
@@ -38,12 +38,12 @@ import { applyPlaceholders } from '../../cli/src/report-sql.js';
 import { filterAndTransformParams } from '../../cli/src/report-filters.js';
 import { hydrateDocumentBranding, resolveCompanyLogoDataUrl } from '../../cli/src/report-branding.js';
 import { resolveReportSession, reportAuthErrorBody, assertReportOrgAccess, assertReportAccess, assertSelectorAccess, createAuthCache } from '../../cli/src/report-auth.js';
-import { handleReportQuery, runReportSql, isChartTreeRender, isGroupsTreeRender, reportAccessId, invalidDateParam, resolveRenderParams } from '../../cli/src/report-query.js';
+import { handleReportQuery, runReportSql, isChartTreeRender, isGroupsTreeRender, reportAccessId, reportRenderErrorBody, invalidDateParam, resolveRenderParams } from '../../cli/src/report-query.js';
 import { buildRenderGroupsTree, groupsTemplateFile } from '../../cli/src/report-groups.js';
 import { xlsxSheetOptionsFor, applyXlsxSheetOptions } from '../../cli/src/xlsx-sheet-options.js';
-import { getSharedPool, withReportClient, closeSharedPool, abortOnClose, getRenderStatementTimeoutMs, ReportTimeoutError } from '../../cli/src/report-db.js';
+import { getSharedPool, withReportClient, closeSharedPool, abortOnClose, getRenderStatementTimeoutMs } from '../../cli/src/report-db.js';
 import { addTiming, sendJson as json, setServerTiming, timed } from '../../cli/src/report-http.js';
-import { reportUpstreamError, reportUpstreamErrorBody } from '../../cli/src/report-upstream.js';
+import { reportUpstreamError } from '../../cli/src/report-upstream.js';
 import { buildPeriodMeta, normalizeCompareMode, maxPeriodBucketsFor } from '../../cli/src/report-periods.js';
 
 const _require = createRequire(import.meta.url);
@@ -441,6 +441,12 @@ async function checkRenderOrgAccess(reportId, session, params) {
   }
 }
 
+/** ETP-6783: an answer that is only a fixed code, never server text; the cause goes to the log. */
+function fixedError(code) {
+  return { error: code, code };
+}
+const INTERNAL_ERROR_BODY = fixedError('INTERNAL_ERROR');
+
 /** POST /api/reports/:id/query — JSON data for the interactive view (ETP-6080). */
 async function queryReport(queryMatch, req, res) {
   let body;
@@ -468,17 +474,14 @@ async function queryReport(queryMatch, req, res) {
 // Request handler
 // ---------------------------------------------------------------------------
 
-/** ETP-6239: a bad `periods` value is the caller's (400 + code), not a server failure. */
+/**
+ * ETP-6239: a bad `periods` value is the caller's (400 + code), not a server failure.
+ * ETP-6783: any other failure is a fixed `500 RENDER_FAILED`; the cause stays in the log (reportRenderErrorBody).
+ * follow-up: Dev report plugin parity for NEO client errors
+ */
 async function respondRenderError(res, e) {
-  if (e?.name === 'ReportPeriodsError') await json(res, e.status, { error: e.message, code: e.code });
-  else if (e instanceof ReportRendererError) await json(res, 502, { error: 'REPORT_RENDER_FAILED', code: 'REPORT_RENDER_FAILED' });
-  else if (e instanceof ReportTimeoutError) await json(res, 504, { error: 'REPORT_TIMEOUT', code: 'REPORT_TIMEOUT' });
-  else if (e?.name === 'ReportUpstreamError') {
-    // ETP-6661: NEO's 4xx refusal keeps its status and body; 401/5xx become 502.
-    // follow-up: Dev report plugin parity for NEO client errors
-    const { status, body } = reportUpstreamErrorBody(e);
-    await json(res, status, body);
-  } else await json(res, 500, { error: e.message });
+  const { status, body } = reportRenderErrorBody(e);
+  await json(res, status, body);
 }
 
 /**
@@ -500,8 +503,13 @@ async function finalizeRenderedBody(format, body, contract, templateFile) {
   return xlsxOptions ? applyXlsxSheetOptions(body, xlsxOptions) : withCsvBom(format, body);
 }
 
-async function renderReport(renderMatch, req, res) {
-  const reportId = renderMatch[1];
+/**
+ * The front of /render: the session and the report access first, then the request (prepareReportRender: only a
+ * deployed report renders, and the body is read after the session check, so an anonymous caller learns nothing
+ * about ids and a malformed body never beats a 401, ETP-6783).
+ * Answers the error itself and returns null, or returns { session, request, timings }.
+ */
+async function openRenderRequest(reportId, req, res) {
   // ETP-5460: resolve identity from the session cookie BEFORE any report
   // data fetch — a missing/invalid/CSRF-rejected session must reach the SPA
   // with the exact status resolveReportSession decided (401/403/502), never
@@ -516,17 +524,25 @@ async function renderReport(renderMatch, req, res) {
   } catch (e) {
     const { status, body: errorBody } = reportAuthErrorBody(e);
     await json(res, status, errorBody);
-    return;
+    return null;
   }
   addTiming(timings, 'auth', authStart);
-
-  let request;
   try {
-    request = await prepareReportRender(req, reportId, { session, artifactsDir: ARTIFACTS_DIR, etendoBase: ETENDO_URL });
+    const request = await prepareReportRender(req, reportId, { session, artifactsDir: ARTIFACTS_DIR, etendoBase: ETENDO_URL });
+    return { session, request, timings };
   } catch (e) {
     sendPrintError(res, e);
-    return;
+    return null;
   }
+}
+
+async function renderReport(renderMatch, req, res) {
+  const reportId = renderMatch[1];
+
+  const opened = await openRenderRequest(reportId, req, res);
+  if (!opened) return;
+  const { session, request, timings } = opened;
+  // `dynamicLabels` (ETP-6618): an interactive view's export names its filters as the panel does (report-filters.js).
   const { format = 'html', limit, params: sentParams = {}, locale = 'en_US', dynamicLabels = false } = request;
   const params = resolveRenderParams(ARTIFACTS_DIR, reportId, sentParams);
 
@@ -737,7 +753,7 @@ const server = http.createServer(async (req, res) => {
     await handleRequest(req, res);
   } catch (e) {
     console.error('[server]', e.message);
-    if (!res.headersSent) await json(res, 500, { error: e.message });
+    if (!res.headersSent) await json(res, 500, INTERNAL_ERROR_BODY);
   }
 });
 
@@ -892,7 +908,7 @@ async function fetchReportSelectors(selectorMatch, url, req, res) {
     await json(res, 200, { items: rows, totalCount, hasMore: offset + rows.length < totalCount });
   } catch (e) {
     console.error('[selector]', e.message);
-    await json(res, 500, { error: e.message });
+    await json(res, 500, fixedError('SELECTOR_FAILED'));
   }
 }
 
@@ -946,6 +962,9 @@ function isGetReportsRequest(method, path) {
 
 async function getReportsList(res) {
   try { await json(res, 200, listReports()); }
-  catch (e) { await json(res, 500, { error: e.message }); }
+  catch (e) {
+    console.error('[reports]', e.message);
+    await json(res, 500, INTERNAL_ERROR_BODY);
+  }
 }
 
