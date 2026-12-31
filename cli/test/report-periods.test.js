@@ -17,6 +17,8 @@ const MONTHS = (n) => [WIDE, ...Array.from({ length: n - 1 }, (_, i) => {
   return tuple(`2026-${m}-01..${end(2026)}`, `2025-${m}-01..${end(2025)}`, `2025-${m}-01..${end(2025)}`);
 })].join(',');
 
+// Bucket 0 of a balance at a date (the Balance Sheet): the current range, compared with single days.
+const BALANCE = tuple('2026-01-01..2026-12-31', '2025-12-31..2025-12-31', '2025-12-31..2025-12-31');
 const fails = (raw, opts, code, re) => assert.throws(() => buildPeriodValues(raw, opts), (e) => {
   assert.ok(e instanceof ReportPeriodsError);
   assert.equal(e.status, 400);
@@ -288,5 +290,38 @@ describe('buildPeriodMeta', () => {
     assert.deepEqual(m.notes, { hiddenCount: 2, hasPartial: false });
     const partial = buildPeriodValues(`${TOTAL},${tuple('2026-03-01..2026-03-15', '2025-03-01..2025-03-31', '2026-02-01..2026-02-28')}`, { grain: 'month' });
     assert.equal(buildPeriodMeta(partial).notes.hasPartial, true);
+  });
+
+  // ETP-6995: the compared period can be cut while every current one is whole (a balance read at a fiscal close).
+  it('hasPartial also covers the compared periods of the active compare mode', () => {
+    const notes = (cur, sly, prev, compareMode, grain = 'month', range = BALANCE) => buildPeriodMeta(
+      buildPeriodValues(`${range},${tuple(cur, sly, prev)}`, { grain }), { format: 'html', compareMode },
+    ).notes.hasPartial;
+    const april = ['2026-04-01..2026-04-30', '2025-04-30..2025-04-30', '2026-04-05..2026-04-05'];
+    assert.equal(notes(...april, 'prev'), true);
+    assert.equal(notes(...april, 'sly'), false);
+    assert.equal(notes(...april, 'none'), false);
+    assert.equal(notes(...april, undefined), false);
+    const march = ['2026-03-01..2026-03-30', '2025-03-01..2025-03-30', '2026-02-01..2026-02-28'];
+    assert.equal(notes(...march, 'prev', 'month', WIDE), true); // the current month itself is cut
+    // A P&L from 28/03: its one-day compared bucket is not a balance, so the mid-month start still counts.
+    const clamped = ['2026-03-28..2026-03-30', '2025-03-28..2025-03-30', '2026-02-28..2026-02-28'];
+    const from28 = tuple('2026-03-28..2026-03-30', '2025-03-28..2025-03-30', '2026-02-28..2026-02-28');
+    assert.equal(notes(...clamped, 'prev', 'month', from28), true);
+    const q2 = ['2026-04-01..2026-06-30', '2025-06-30..2025-06-30', '2026-05-31..2026-05-31'];
+    assert.equal(notes(...q2, 'prev', 'quarter'), true); // a month end, not a quarter end
+    assert.equal(notes(...q2, 'sly', 'quarter'), false);
+  });
+
+  // A balance at a date does not depend on where the bucket starts, only on the date it is read at.
+  it('a balance: a bucket starting mid-month adds nothing for its whole compared dates', () => {
+    // The current bucket is flagged partial on its own, so read the compared rule through a whole one-day compare.
+    const spec = buildPeriodValues(`${BALANCE},${tuple('2026-07-15..2026-07-31', '2025-07-31..2025-07-31', '2025-12-31..2025-12-31')}`, { grain: 'month' });
+    const whole = { ...spec, periods: spec.periods.map((p) => ({ ...p, partial: false })) };
+    for (const compareMode of ['sly', 'prev']) assert.equal(buildPeriodMeta(whole, { compareMode }).notes.hasPartial, false);
+  });
+
+  it('a comparison adds no note in Total mode', () => {
+    assert.equal(buildPeriodMeta(buildPeriodValues(TOTAL), { compareMode: 'prev' }).notes.hasPartial, false);
   });
 });

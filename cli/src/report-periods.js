@@ -82,6 +82,17 @@ function isPartial(idx, from, to, grain) {
     && (t.getUTCFullYear() - f.getUTCFullYear()) * 12 + t.getUTCMonth() - f.getUTCMonth() === span - 1);
 }
 
+/**
+ * ETP-6995: a compared period is partial when it ends before its month (quarter) does, or its bucket starts inside
+ * one. A balance at a date reads a single day wherever its bucket starts, so only the end counts there.
+ */
+function isComparedPartial(period, mode, grain, atDate) {
+  if (period.idx === 0 || grain === 'total') return false;
+  const starts = (ms) => { const d = new Date(ms); return d.getUTCDate() === 1 && d.getUTCMonth() % (grain === 'quarter' ? 3 : 1) === 0; };
+  // Not the compared `from`: a balance at a date compares a single day.
+  return !((atDate || starts(Date.parse(period.dateFrom))) && starts(Date.parse(period[mode].to) + DAY_MS));
+}
+
 function checkLengths(idx, grain, cur, other, capRange) {
   const days = (r) => (r.to - r.from) / DAY_MS + 1;
   // Bucket 0 is capped at 24 months + 1 day only for xlsx/csv (D5); on screen and in the PDF any range works.
@@ -172,12 +183,18 @@ export const normalizeCompareMode = (v) => (COMPARE_MODES.has(v) ? v : 'none');
 export function buildPeriodMeta(spec, { format, compareMode } = {}) {
   if (!spec) return {};
   const idxs = spec.periods.map((p) => p.idx);
+  const mode = normalizeCompareMode(compareMode);
+  // shortcut: a balance = a longer range compared with one day; a P&L over exactly 28-29 Feb of a leap year and a
+  // one-day balance read wrong. Send the report's kind in the spec if that ever matters.
+  const whole = spec.periods[0];
+  const atDate = whole.sly.from === whole.sly.to && whole.dateFrom !== whole.dateTo;
+  const hasPartial = spec.periods.some((p) => p.partial || (mode !== 'none' && isComparedPartial(p, mode, spec.grain, atDate)));
   const meta = {
     periods: spec.periods.map(({ idx, dateFrom, dateTo, partial }) => ({ idx, dateFrom, dateTo, partial })),
-    notes: { hiddenCount: spec.hiddenCount, hasPartial: spec.periods.some((p) => p.partial) },
+    notes: { hiddenCount: spec.hiddenCount, hasPartial },
   };
   if (format === 'pdf') {
-    const size = normalizeCompareMode(compareMode) === 'none' ? idxs.length : 2;
+    const size = mode === 'none' ? idxs.length : 2;
     meta.columnPageSize = size;
     meta.columnPages = [];
     for (let i = 0; i < idxs.length; i += size) meta.columnPages.push(idxs.slice(i, i + size));
